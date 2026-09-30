@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# 环境与凭证(先写 ignore 再 add 的顺序红线)
+.env
+.env*
+!.env.example
+*.key
+*.pem
+
+# 内部台账与日记(母本规范:不入库)
+NOTEBOOK/
+PLAN/
+DIARY/
+
+# 数据与本地产物(语料与向量库一律不出机)
+data/
+chroma/
+*.sqlite3
+*.duckdb
+
+# 系统
+Thumbs.db
+.DS_Store
