@@ -34,7 +34,7 @@ from __future__ import annotations
 import httpx
 
 DEFAULT_BASE_URL = "http://127.0.0.1:11434"
-DEFAULT_MODEL = "qwen3.5:2b"
+DEFAULT_MODEL = "qwen3.5:4b"    # 2026-10-02 升级：2B 抽取滥抽 20~30%(problem/004)，4B 逐字引用率显著更高
 DEFAULT_NUM_CTX = 16384     # ⚠️ 显式设置；Ollama 按显存默认只给 4096
 DEFAULT_TIMEOUT = 600.0
 
