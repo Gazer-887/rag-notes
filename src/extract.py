@@ -86,6 +86,61 @@ SYSTEM_PROMPT = """你是知识抽取器。输入是一段学习日记（某一�
 
 若这一段**没有任何可抽的知识**，输出空数组 `[]`。这是完全正常的答案，**不要为了凑数硬抽**。"""
 
+# 半人工模式：模型只「划重点」，正文由人工写。
+# 依据 `PLAN/数据预处理与组织方案-双层知识库.md` §五 步骤 A 的预留分支 ——
+# 实测 2B「写条目」会滥抽 20~30%（`problem/004`），但「划重点」是它能力范围内的事。
+HALF_PROMPT = """你是知识标记器。输入是一段学习日记，任务是**标出其中含有可迁移知识的句子**。
+
+## 你的唯一动作：引用原文
+
+**不要概括、不要改写、不要解释、不要补全。** 直接**逐字复制**原文中那些
+「脱离这篇日记仍然成立」的句子。
+
+## 判据（只需判断一件事）
+
+这句话**换一个项目、换一个人**还成立吗？
+
+- 成立 → 引用它
+- 只是在说「这一次发生了什么」→ 不要它
+
+**不要引用**：项目名 / 版本号 / 提交号 / 文件路径、进度记录（「今天做了 X」）、
+只对本项目成立的配置（配色、目录名、排期）、数字快照（耗时几秒、覆盖率百分之几）、情绪与闲聊。
+
+## 输出格式
+
+每条候选**一行**，格式固定（**不要 JSON、不要编号、不要空行、不要任何解释**）：
+
+[类型] 句子
+
+- `类型` 只能是：概念 / 方法 / 教训 / 工具 / 决策
+- `句子` 换成**你从输入里找到的那句话**，必须与原文完全一致 —— 含标点、含引号。
+  **原文用什么引号就照抄什么引号**，不许换成别的引号（这是后续校验的依据）
+- 若这一段没有任何可迁移的知识，**什么都不要输出**（空响应即可）
+
+> ⚠️ **本节刻意不含任何示例句。** 实测给示例会出事：模型会把示例**原样抄进输出**，
+> 当作「从原文找到的句子」（首跑就混进两条根本不属于该篇的句子）。
+> 示例与真实输入混在一起，**比没有示例更糟**。
+
+> ⚠️ **为什么不用 JSON**：实测模型在引用里把原文的单引号换成双引号，
+> 直接撑爆 JSON 字符串边界，整批解析失败（表现为「0 条」）。一行一条格式对
+> 小模型友好得多 —— 它只要抄一行，不用管转义。
+
+## 宁缺毋滥
+
+**少标不扣分，标错会污染知识库。** 宁可只标 1 条，也不要凑 5 条。"""
+
+_POINT_RE = re.compile(r"^\s*[-*]?\s*\[(概念|方法|教训|工具|决策)\]\s*(.+?)\s*$")
+
+
+def parse_points(raw: str) -> list[dict]:
+    """解析半人工模式的「一行一条」输出（绕开 JSON 转义问题，见 HALF_PROMPT 注释）。"""
+    out: list[dict] = []
+    for line in (raw or "").splitlines():
+        m = _POINT_RE.match(line)
+        if m:
+            out.append({"type": m.group(1), "quote": m.group(2).strip()})
+    return out
+
 
 @dataclass
 class Section:
@@ -206,6 +261,64 @@ def dedupe_pairs(pairs: list[tuple], embedder, threshold: float = 0.92) -> list[
     return [pairs[i] for i in sorted(kept)]
 
 
+# ---------------------------------------------------------------- 半人工模式
+
+def extract_points(sec: Section, chat: OllamaChat) -> list[dict]:
+    """半人工模式：模型只**标出**含可迁移知识的原文句子，不写条目。"""
+    return parse_points(chat.chat(HALF_PROMPT, build_user_prompt(sec)))
+
+
+QUOTE_SIMILARITY_WARN = 0.6      # 低于此贴合度 → 清单里标⚠️，提示优先核对
+
+
+def quote_similarity(quote: str, source_text: str) -> float:
+    """引用与原文的贴合度 0~1（1.0 = 逐字出现）。
+
+    ⚠️ 实测 2B **做不到逐字引用** —— 它会习惯性概括改写（23 条里只有 2 条逐字命中）。
+    故这里不做「真 / 假」硬判定，只给一个**贴合度提示**，供人工优先核对低分的那些。
+
+    仍比 `auto` 模式强：那时连「模型写了什么」都没法与原文对照。
+    """
+    from difflib import SequenceMatcher
+
+    norm = lambda s: re.sub(r"\s+", "", s)          # noqa: E731
+    q, s = norm(quote), norm(source_text)
+    if not q:
+        return 0.0
+    if q in s:
+        return 1.0
+    m = SequenceMatcher(None, q, s).find_longest_match(0, len(q), 0, len(s))
+    return m.size / len(q)
+
+
+def render_checklist(pairs: list[tuple], source_file: str, model: str) -> str:
+    """渲染半人工候选清单（一篇日记一个文件），供人工照单撰写条目。"""
+    import datetime
+
+    ok_n = sum(1 for _, _, sc in pairs if sc >= QUOTE_SIMILARITY_WARN)
+    lines = [
+        f"# 候选清单 · {source_file}",
+        "",
+        f"> 生成 {datetime.datetime.now():%Y-%m-%d %H:%M} · 模型 `{model}` · **半人工模式**"
+        "（模型只标点，条目正文待人工撰写）",
+        "> 判据：该句「换个项目还成立」→ 值得建条目；否则划掉。",
+        "> ⚠️ 标 `与原文差异较大` 的**未必是错的**（2B 会概括改写），但请优先核对。",
+        "",
+        f"共 **{len(pairs)}** 条候选，其中贴合原文 **{ok_n}** 条。",
+        "",
+    ]
+    cur = None
+    for c, sec, sc in pairs:
+        if sec.heading != cur:
+            cur = sec.heading
+            lines += [f"## {cur}", ""]
+        flag = "" if sc >= QUOTE_SIMILARITY_WARN else f"　⚠️ 与原文差异较大（贴合度 {sc:.0%}）"
+        lines += [f"- [ ] **{c.get('type', '?')}**{flag}", f"  > {c['quote']}", ""]
+    if not pairs:
+        lines.append("（本篇无候选）")
+    return "\n".join(lines)
+
+
 def render_entry(c: dict, sec: Section, source_file: str) -> str:
     """把候选渲染成 Obsidian 条目（draft）。schema 见方案 §四。"""
     tags = "[" + ", ".join(c.get("tags") or []) + "]"
@@ -237,6 +350,40 @@ def render_entry(c: dict, sec: Section, source_file: str) -> str:
     return "\n".join(lines)
 
 
+def run_half(args, chat: OllamaChat, outbox: Path) -> int:
+    """半人工模式：模型只标点，条目正文人工写。按文件产出一份候选清单。"""
+    grand = 0
+    for f in args.files:
+        secs = split_sections(f)
+        if args.limit:
+            secs = secs[: args.limit]
+        fname = Path(f).name
+        print(f"### {fname}: {len(secs)} 个分片")
+        pairs: list[tuple] = []
+        for i, sec in enumerate(secs, 1):
+            try:
+                pts = extract_points(sec, chat)
+            except Exception as e:                       # noqa: BLE001
+                print(f"  [{i}/{len(secs)}] {sec.heading[:28]} → ⚠️ 调用失败: {e}")
+                continue
+            scored = [(p, quote_similarity(p["quote"], sec.text)) for p in pts]
+            low = sum(1 for _, sc in scored if sc < QUOTE_SIMILARITY_WARN)
+            mark = (f"{len(pts)} 点" + (f"（{low} 条与原文差异较大）" if low else "")) if pts else "0 点"
+            print(f"  [{i}/{len(secs)}] {sec.heading[:34]:<36} → {mark}")
+            pairs.extend((p, sec, sc) for p, sc in scored)
+        grand += len(pairs)
+        if args.dry_run:
+            for p, _sec, sc in pairs:
+                print(f"  {'✅' if sc >= QUOTE_SIMILARITY_WARN else '⚠️'} "
+                      f"[{p.get('type')}] {p['quote'][:70]}")
+        else:
+            (outbox / f"候选清单-{fname}").write_text(
+                render_checklist(pairs, fname, args.model), encoding="utf-8")
+    print(f"\n合计：{grand} 条候选点"
+          + ("（dry-run，未落盘）" if args.dry_run else f" → {outbox}/候选清单-*.md"))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="知识层抽取管线（LLM 只产候选）")
     ap.add_argument("files", nargs="+", help="日记 md 路径")
@@ -249,6 +396,8 @@ def main() -> int:
     ap.add_argument("--no-dedupe", action="store_true", help="关闭全局去重")
     ap.add_argument("--dedupe-threshold", type=float, default=0.92,
                     help="去重相似度阈值（余弦，越大越保守）")
+    ap.add_argument("--mode", choices=["auto", "half"], default="auto",
+                    help="auto=模型写完整条目; half=半人工,模型只标点(推荐,见 problem/004)")
     args = ap.parse_args()
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -256,6 +405,9 @@ def main() -> int:
     outbox = Path(args.outbox)
     if not args.dry_run:
         outbox.mkdir(parents=True, exist_ok=True)
+
+    if args.mode == "half":
+        return run_half(args, chat, outbox)
 
     collected: list[tuple] = []          # (candidate, section, source_file)
     total_sections = 0
