@@ -5,15 +5,20 @@
 ## 特性
 
 - **全本地架构**:Ollama 推理 + 本地 embedding + Chroma 向量库,笔记数据不出本机
-- **中文优先**:生成 MiniCPM5-2B,检索 bge-m3(中文第一梯队);备选模型见下
+- **双层知识库**:知识层(条目,一问即知)+ 原文层(原文切块,溯源/复盘);知识与日期解耦
+- **中文优先**:生成 `qwen3.5:2b`,检索 `qwen3-embedding:0.6b`
 - **引用溯源**:答案附带笔记出处,可回查原文
-- **学习导向**:从裸写最小闭环起步,逐步叠加工程件(混合检索 / 重排 / 评估)
+- **可成长**:增量入库,新笔记直接追加,不必全量重建
 
 ## 架构
 
 ```
-离线建库:Markdown → 清洗切块 → embedding(bge-m3)→ Chroma
-在线问答:问题 → embedding → 检索 top-k → 拼 prompt → MiniCPM5-2B → 答案 + 出处
+离线建库(双层)
+  原文层  Markdown → 清洗切块 → embedding(qwen3-embedding:0.6b)→ Chroma[source_chunks]
+  知识层  原文 → LLM 抽候选 → 人工审核 → 知识条目 → embedding → Chroma[kb_entries]
+
+在线问答
+  问题 → 检索知识层 top-k → 标签 / 一跳图扩展 → 拼 prompt → qwen3.5:2b → 答案 + 溯源原文
 ```
 
 ## 快速开始(第一期施工中)
@@ -21,20 +26,21 @@
 ```bash
 # 环境:conda env ai_env + Ollama 已装
 pip install -r requirements.txt
-ollama list   # 盘点本地模型(生成 MiniCPM5-2B / 对照组待确认)
+ollama pull qwen3-embedding:0.6b   # 检索端
+ollama pull qwen3.5:2b             # 生成端
 ```
 
-依赖与选型说明见 `requirements.txt` 与 `docs/`。
+依赖说明见 `requirements.txt`,使用文档见 `docs/`。
 
-## 模型选型速览(2026-09 定案)
+## 模型选型速览
 
 | 位置 | 模型 | 体积 | 备注 |
 |---|---|---|---|
-| 生成(主推) | MiniCPM5-2B(Q4_K_M) | 1.56GB | 第三方榜 4B 以下开源第一;64K ctx 实测稳定 |
-| 生成(对照) | qwen3.5:4b | 3.4GB | 评估期 A/B |
-| 生成(陪练) | Spark X2.5-4B | ~2.5GB | 讯飞词元星火,百万窗口(本项目用不上) |
-| 检索 | bge-m3 | 1.2GB | 定死;换 embedding = 重建索引 |
+| 生成 | `qwen3.5:2b` | 2.7GB | 主推;备选 `qwen3.5:4b`(3.4GB) |
+| 检索 | `qwen3-embedding:0.6b` | 0.6GB | 1024 维;query 侧需自拼 instruction 前缀 |
+
+**模型许可与代码许可相互独立**:本项目代码采用 MIT;`qwen3.5` 为 Apache-2.0;`qwen3-embedding` 为通义商用许可(非 Apache/MIT),商用前请自行确认条款。
 
 ## 隐私约定
 
-真笔记仅在本机检索与推理;不接云端 API、不进任何交付物。开发与演示一律使用合成测试语料。
+真笔记仅在本机检索与推理;不接云端 API、不进任何 git 仓库与交付物。
