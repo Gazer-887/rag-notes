@@ -26,6 +26,9 @@ DIARY/
 # 真笔记(门牌号定案:记在项目内;纯本地、不入 git、不进任何交付物)
 notes/
 
+# 成品知识库(Obsidian vault #2:纯 stable 条目;数据不出仓库)
+Oh_My_RAG/
+
 # 数据与本地产物(语料与向量库一律不出机)
 data/
 chroma/
