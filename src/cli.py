@@ -1,0 +1,121 @@
+"""问答 CLI —— 第一期闭环入口。
+
+用法：
+    python src/cli.py "为什么不能事后补偿？"
+    python src/cli.py -i                       # 交互模式（多轮）
+    python src/cli.py "问题" --show-hits -v    # 顺便看检索到了什么（核对溯源用）
+
+设计要点：
+- **先打检索结果，再打答案**（`--show-hits`）—— 用户能一眼看出「它凭什么这么答」，
+  这是个人笔记问答唯一可信的验收方式
+- 知识层未建时**不报错**，自动只走原文层（双层架构的 graceful 降级）
+- 本地服务零花费、不出机：默认 `http://127.0.0.1:11434`
+
+⚠️ Ollama 服务不常驻，报连接错误时先起服务：
+    ollama serve
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+# ⚠️ 必须在 import httpx / openai 之前清代理：两者都会读环境变量，
+#    而全局代理会把到本机 127.0.0.1 的请求也劫走（见 `problem/003` 坑 C）。
+#    走 `trust_env=False` 做不到 —— 那要改各库的调用方式，统一在这里屏蔽更省事。
+for _k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+    os.environ.pop(_k, None)
+os.environ["NO_PROXY"] = "*"
+os.environ["no_proxy"] = "*"
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_PERSIST = "data/chroma"
+DEFAULT_K = 5
+
+
+def _ensure_service(base_url: str) -> None:
+    """服务不常驻 —— 先探再问，给一句能直接复制执行的提示。"""
+    import httpx
+
+    try:
+        httpx.get(f"{base_url.rstrip('/')}/api/version", timeout=3)
+    except Exception as exc:
+        print(f"⚠️ 连不上 Ollama（{base_url}）：{exc}", file=sys.stderr)
+        print("   先起服务： ollama serve", file=sys.stderr)
+        raise SystemExit(2)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="私人笔记问答（双层 RAG）")
+    ap.add_argument("question", nargs="?", help="要问的问题")
+    ap.add_argument("-i", "--interactive", action="store_true", help="交互模式（Ctrl-C 退出）")
+    ap.add_argument("--persist", default=DEFAULT_PERSIST, help=f"Chroma 目录（默认 {DEFAULT_PERSIST}）")
+    ap.add_argument("--k", type=int, default=DEFAULT_K, help=f"原文层 top-k（默认 {DEFAULT_K}）")
+    ap.add_argument("--model", default=None, help="生成模型（默认取 llm.DEFAULT_MODEL）")
+    ap.add_argument("--base-url", default="http://127.0.0.1:11434")
+    ap.add_argument("--show-hits", action="store_true", help="打印检索到的原文块")
+    ap.add_argument("--project", default=None, help="只检索某个 source_project（默认全部）")
+    args = ap.parse_args()
+
+    sys.path.insert(0, str(ROOT / "src"))
+    import chromadb
+    from chromadb.config import Settings
+    from embed import OllamaEmbedder
+    from llm import DEFAULT_MODEL, OllamaChat
+    from qa import ask, format_answer
+    from retrieve import has_collection, search
+
+    if not args.question and not args.interactive:
+        ap.error("给个问题，或用 -i 进交互模式")
+
+    _ensure_service(args.base_url)
+
+    persist = ROOT / args.persist
+    if not persist.exists():
+        print(f"⚠️ 找不到向量库 {persist}", file=sys.stderr)
+        print(f"   先入库： python src/index.py <语料目录> {args.persist} --project <项目名>",
+              file=sys.stderr)
+        return 2
+
+    client = chromadb.PersistentClient(path=str(persist), settings=Settings(anonymized_telemetry=False))
+    kb_ready = has_collection(client, "kb_entries")
+    col = client.get_collection("source_chunks")
+    total = col.count()
+    print(f"原文层 {total} 块 · 知识层 {'已就绪' if kb_ready else '未建（只走原文层）'} · "
+          f"模型 {args.model or DEFAULT_MODEL}\n")
+
+    embedder = OllamaEmbedder()
+    chat = OllamaChat(model=args.model or DEFAULT_MODEL, base_url=args.base_url)
+    where = {"source_project": args.project} if args.project else None
+
+    def do(question: str) -> None:
+        kb_col = client.get_collection("kb_entries") if kb_ready else None
+        kb_hits = search(kb_col, embedder, question, k=3, where=where) if kb_col else []
+        hits = search(col, embedder, question, k=args.k, where=where)
+        if args.show_hits and hits:
+            print(f"— 检索到 {len(hits)} 块 —")
+            for i, h in enumerate(hits, 1):
+                print(f"[{i}] {h.label()}  (相似 {h.score:.3f})")
+                print(f"    {h.text.strip()[:120].replace(chr(10), ' ')}…")
+            print()
+        ans = ask(question, hits, chat, kb_hits=kb_hits)
+        print(format_answer(ans))
+        print()
+
+    if args.question:
+        do(args.question)
+    if args.interactive:
+        print("交互模式（输入空行或 Ctrl-C 退出）\n")
+        try:
+            while True:
+                q = input("问> ").strip()
+                if q:
+                    do(q)
+        except (EOFError, KeyboardInterrupt):
+            print("\n再见。")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

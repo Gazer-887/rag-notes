@@ -19,8 +19,11 @@
   * R7 优先于 R9 —— 代码块 / 表格是原子语义单元，**不参与碎片合并**，避免被拆散
   * R9 兜底为「保留」而非「丢弃」—— 实测 38 个碎片全部是**有意义的导语 / 结论短句**
     （如「这一版差点带着一个假功能出厂」），丢弃即信息损失
-  * metadata 严格 8 字段，**不并入**语料自带的 frontmatter 字段，防止 schema 漂移
+  * metadata 严格 9 字段，**不并入**语料自带的 frontmatter 字段，防止 schema 漂移
     （schema 变更 = 索引全量重建，见 `NOTEBOOK/decisions/002` §二·二）
+    ⚠️ **第 9 字段 `source_file` 是 2026-10-02 事后补的**，教训见 `chunk_markdown`：
+    一次定死 8 个字段时**漏了溯源这一项**，而它恰恰是双层架构（decisions/005）的前提。
+    ⇒ 「一次定死」不等于「一次想全」：**先列出「这份数据将来会被谁按什么维度查」再定字段**。
 
 chunk_id 为**内容哈希** sha1(source + heading_path + text)，供增量入库「更新而非重复插入」。
 
@@ -57,6 +60,7 @@ _DATE_MD = re.compile(r"(?<!\d)(\d{1,2})[-/](\d{1,2})(?![\d])")
 META_FIELDS = (
     "source_project", "domain", "doc_type", "date",
     "batch", "heading_path", "chunk_index", "chunk_id",
+    "source_file",          # 2026-10-02 增补：引用溯源必需，见 chunk_markdown 处的说明
 )
 
 
@@ -227,7 +231,7 @@ def chunk_markdown(
     # R9：碎片合并
     merged = _merge_tiny(expanded, min_chars, max_chars)
 
-    # 组装 Chunk —— metadata 严格 8 字段，一次定死
+    # 组装 Chunk —— metadata 严格 9 字段（2026-10-02 由 8 增补 source_file，见下）
     out: list[Chunk] = []
     for idx, b in enumerate(merged):
         meta = {
@@ -239,6 +243,11 @@ def chunk_markdown(
             "heading_path": " > ".join(b.path),
             "chunk_index": idx,
             "chunk_id": _content_hash(src, b.path, b.text),
+            # ⚠️ 2026-10-02 增补（原 8 字段无文件名 → **引用溯源指不回去**）：
+            # `date` 不能代替它 —— 实测 `diary-26.09.12` 含 09-12 与 09-13 两个日期，
+            # 靠 date 反推文件名会把 09-13 的块指到不存在的 `diary-26.09.13`。
+            # **指错的引用比没有引用更坏**（用户点进去发现没有，还以为自己记错了）。
+            "source_file": src,
         }
         out.append(Chunk(text=b.text, source=src, heading_path=b.path, meta=meta, kind=b.kind))
     return out
