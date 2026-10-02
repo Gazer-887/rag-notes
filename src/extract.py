@@ -113,6 +113,9 @@ HALF_PROMPT = """你是知识标记器。输入是一段学习日记，任务是
 [类型] 句子
 
 - `类型` 只能是：概念 / 方法 / 教训 / 工具 / 决策
+- `类型` **必须用方括号包住**（`[概念]`），**`[` 和 `]` 一个都不能省**
+  ⚠️ 实测 4B 会**随机丢掉方括号**，只写 `概念 句子` —— 那样解析器虽已做容忍，
+  但丢括号的批次里更容易混入格式跑偏的行，故此处仍然强调
 - `句子` 换成**你从输入里找到的那句话**，必须与原文完全一致 —— 含标点、含引号。
   **原文用什么引号就照抄什么引号**，不许换成别的引号（这是后续校验的依据）
 - 若这一段没有任何可迁移的知识，**什么都不要输出**（空响应即可）
@@ -129,7 +132,13 @@ HALF_PROMPT = """你是知识标记器。输入是一段学习日记，任务是
 
 **少标不扣分，标错会污染知识库。** 宁可只标 1 条，也不要凑 5 条。"""
 
-_POINT_RE = re.compile(r"^\s*[-*]?\s*\[(概念|方法|教训|工具|决策)\]\s*(.+?)\s*$")
+_POINT_RE = re.compile(
+    r"^\s*[-*]?\s*[\[【]?\s*(概念|方法|教训|工具|决策)\s*[\]】]?\s*[：:、,，]?\s*(.+?)\s*$"
+)
+# ⚠️ 2026-10-02 放宽：方括号设为**可选**。实测 `qwen3.5:4b` 会**时而不带方括号**
+#    （同一批里有的片输出 `[概念] …`、有的片输出 `概念 …`），而旧正则要求 `\[类型\]`
+#    必带 ⇒ 不带括号的整片被判 **0 点**，且**不报错**，极易误判为「模型什么都没抽出来」。
+#    括号丢了只是格式问题，语义还在 —— 解析器该容忍，不该因此丢弃。
 
 
 def parse_points(raw: str) -> list[dict]:
@@ -271,6 +280,35 @@ def extract_points(sec: Section, chat: OllamaChat) -> list[dict]:
 QUOTE_SIMILARITY_WARN = 0.6      # 低于此贴合度 → 清单里标⚠️，提示优先核对
 
 
+def dedupe_scored(pairs: list[tuple], embedder, threshold: float = 0.92) -> list[tuple]:
+    """半人工模式的去重（按 `quote` 向量相似度归并，保留更长的一条）。
+
+    ⚠️ 2026-10-02 补：`run_half` **此前根本没接去重** —— `--no-dedupe`
+    / `--dedupe-threshold` 两个参数只对 `auto` 模式生效，半人工产出的清单里
+    **逐字相同的句子都原样留着**（实测 09.09 同节内出现两次「全能靠生态不靠自研」）。
+    `dedupe_pairs` 依赖 `title`/`definition` 字段，半人工只有 `quote`，故另写一份。
+    """
+    if len(pairs) <= 1:
+        return pairs
+    seen: set[str] = set()
+    uniq: list[tuple] = []
+    for p in pairs:                                   # 先做零成本的字面去重
+        key = re.sub(r"\s+", "", p[0]["quote"])
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(p)
+    if len(uniq) <= 1:
+        return uniq
+    vecs = embedder.embed_documents([p[0]["quote"] for p in uniq])
+    order = sorted(range(len(uniq)), key=lambda i: -len(uniq[i][0]["quote"]))
+    kept: list[int] = []
+    for i in order:
+        if not any(_cosine(vecs[i], vecs[j]) >= threshold for j in kept):
+            kept.append(i)
+    return [uniq[i] for i in sorted(kept)]
+
+
 def quote_similarity(quote: str, source_text: str) -> float:
     """引用与原文的贴合度 0~1（1.0 = 逐字出现）。
 
@@ -302,7 +340,7 @@ def render_checklist(pairs: list[tuple], source_file: str, model: str) -> str:
         f"> 生成 {datetime.datetime.now():%Y-%m-%d %H:%M} · 模型 `{model}` · **半人工模式**"
         "（模型只标点，条目正文待人工撰写）",
         "> 判据：该句「换个项目还成立」→ 值得建条目；否则划掉。",
-        "> ⚠️ 标 `与原文差异较大` 的**未必是错的**（2B 会概括改写），但请优先核对。",
+        "> ⚠️ 标 `与原文差异较大` 的**未必是错的**（模型会概括改写），但请优先核对。",
         "",
         f"共 **{len(pairs)}** 条候选，其中贴合原文 **{ok_n}** 条。",
         "",
@@ -371,6 +409,15 @@ def run_half(args, chat: OllamaChat, outbox: Path) -> int:
             mark = (f"{len(pts)} 点" + (f"（{low} 条与原文差异较大）" if low else "")) if pts else "0 点"
             print(f"  [{i}/{len(secs)}] {sec.heading[:34]:<36} → {mark}")
             pairs.extend((p, sec, sc) for p, sc in scored)
+        if not args.no_dedupe and pairs:
+            try:
+                from embed import OllamaEmbedder
+                before = len(pairs)
+                pairs = dedupe_scored(pairs, OllamaEmbedder(), args.dedupe_threshold)
+                if before != len(pairs):
+                    print(f"  去重：{before} → {len(pairs)} 条（阈值 {args.dedupe_threshold}）")
+            except Exception as e:                    # noqa: BLE001
+                print(f"  ⚠️ 去重跳过（embedding 不可用）：{e}")
         grand += len(pairs)
         if args.dry_run:
             for p, _sec, sc in pairs:
