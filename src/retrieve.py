@@ -53,6 +53,16 @@ class Hit:
         return self.meta.get("source_file") or ""
 
     @property
+    def is_kb(self) -> bool:
+        """知识层条目（`doc_type == kb_entry`）。"""
+        return self.meta.get("doc_type") == "kb_entry"
+
+    @property
+    def origin_file(self) -> str:
+        """**原文**文件名。知识层条目在另一个 vault，条目文件名不是原文位置。"""
+        return self.meta.get("src_file") or self.source_file
+
+    @property
     def trail(self) -> str:
         """可读的章节路径（去掉与文件名重复的首段日期）。"""
         parts = [p for p in (self.meta.get("heading_path") or "").split(" > ") if p.strip()]
@@ -61,14 +71,23 @@ class Hit:
         return " › ".join(parts) if parts else "（文首）"
 
     def cite(self) -> str:
-        """Obsidian 双链式引用。"""
+        """Obsidian 双链式引用。
+
+        知识层条目是**另一个 vault 的文件**，双链过去看不到原文 ——
+        所以知识层引用给「条目名 + 原文出处」两段，让用户知道去哪核对。
+        """
+        if self.is_kb:
+            entry = Path(self.source_file).stem if self.source_file else "未知条目"
+            origin = Path(self.origin_file).stem if self.origin_file else "?"
+            return f"知识条目《{entry}》→ 原文 [[{origin}]] › {self.trail}"
         stem = Path(self.source_file).stem if self.source_file else "未知来源"
         return f"[[{stem}]] › {self.trail}"
 
     def label(self) -> str:
         """带日期的引用行（跨日期的那篇靠日期区分同日块）。"""
         d = self.meta.get("date") or ""
-        return f"[[{Path(self.source_file).stem if self.source_file else '?'}]] · {d} › {self.trail}"
+        src = self.origin_file or self.source_file
+        return f"[[{Path(src).stem if src else '?'}]] · {d} › {self.trail}"
 
 
 def has_collection(client, name: str) -> bool:
@@ -114,6 +133,40 @@ def search(
             )
         )
     return out
+
+
+def search_fused(
+    client,
+    embedder,
+    query: str,
+    *,
+    k: int = DEFAULT_K,
+    k_kb: int = 6,
+    kb_name: str = "kb_entries",
+    where: dict | None = None,
+) -> list[Hit]:
+    """**融合检索**（双层唯一正确的用法）：两层候选合并后按相似度统一重排。
+
+    ## ⚠️ 为什么不能分层拼接（2026-10-02 实测踩坑）
+
+    最初实现是「知识层 top-3 + 原文层 top-5」**直接拼接**，知识层硬占前排。
+    实测**指标断崖式下降**：
+
+    | 配置 | 文件级 top-1 | top-3 |
+    |---|---:|---:|
+    | 纯原文层 | 80.0% | 96.0% |
+    | 分层拼接（错） | **40.0%** | **64.0%** |
+
+    根因：知识层条目是**原文的子集且更短**，相似度天然低于完整段落；
+    分层拼接等于**强行让最弱的候选占住最好的位置**。
+    ⇒ 两层只能在**同一排序空间**里竞争（融合重排），不能分层。
+    """
+    hits: list[Hit] = []
+    if has_collection(client, kb_name):
+        hits += search(client.get_collection(kb_name), embedder, query, k=k_kb, where=where)
+    hits += search(client.get_collection("source_chunks"), embedder, query, k=max(k, k_kb), where=where)
+    hits.sort(key=lambda h: -h.score)
+    return hits[:k]
 
 
 def search_two_layer(

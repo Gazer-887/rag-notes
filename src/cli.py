@@ -64,7 +64,7 @@ def main() -> int:
     from embed import OllamaEmbedder
     from llm import DEFAULT_MODEL, OllamaChat
     from qa import ask, format_answer
-    from retrieve import has_collection, search
+    from retrieve import has_collection, search, search_fused
 
     if not args.question and not args.interactive:
         ap.error("给个问题，或用 -i 进交互模式")
@@ -82,25 +82,27 @@ def main() -> int:
     kb_ready = has_collection(client, "kb_entries")
     col = client.get_collection("source_chunks")
     total = col.count()
-    print(f"原文层 {total} 块 · 知识层 {'已就绪' if kb_ready else '未建（只走原文层）'} · "
-          f"模型 {args.model or DEFAULT_MODEL}\n")
+    kb_total = client.get_collection("kb_entries").count() if kb_ready else 0
+    print(f"原文层 {total} 块 · 知识层 {kb_total if kb_ready else 0} 条"
+          f"{'' if kb_ready else '（未建，只走原文层）'} · 模型 {args.model or DEFAULT_MODEL}\n")
 
     embedder = OllamaEmbedder()
     chat = OllamaChat(model=args.model or DEFAULT_MODEL, base_url=args.base_url)
     where = {"source_project": args.project} if args.project else None
 
     def do(question: str) -> None:
-        kb_col = client.get_collection("kb_entries") if kb_ready else None
-        kb_hits = search(kb_col, embedder, question, k=3, where=where) if kb_col else []
-        hits = search(col, embedder, question, k=args.k, where=where)
+        # ⚠️ 双层用**融合排序**而非分层拼接（实测拼接会让 top-3 从 96% 掉到 64%，
+        #    见 `retrieve.search_fused` 的说明）。未建知识层时自然退化为单层。
+        hits = (search_fused(client, embedder, question, k=args.k, where=where)
+                if kb_ready else search(col, embedder, question, k=args.k, where=where))
         if args.show_hits and hits:
             print(f"— 检索到 {len(hits)} 块 —")
             for i, h in enumerate(hits, 1):
-                print(f"[{i}] {h.label()}  (相似 {h.score:.3f})")
+                tag = "知识层" if h.is_kb else "原文层"
+                print(f"[{i}]（{tag}）{h.label()}  (相似 {h.score:.3f})")
                 print(f"    {h.text.strip()[:120].replace(chr(10), ' ')}…")
             print()
-        ans = ask(question, hits, chat, kb_hits=kb_hits)
-        print(format_answer(ans))
+        print(format_answer(ask(question, hits, chat)))
         print()
 
     if args.question:

@@ -42,7 +42,11 @@ class Answer:
     question: str
     text: str
     hits: list[Hit] = field(default_factory=list)
-    kb_hits: list[Hit] = field(default_factory=list)
+
+    @property
+    def n_kb(self) -> int:
+        """结果集里知识层命中的个数（融合排序后可能散落在中间，不是前 n 个）。"""
+        return sum(1 for h in self.hits if h.is_kb)
 
     def cited_indices(self) -> list[int]:
         """从答案文本里解析出实际引用到的编号（用于筛掉没被用到的出处）。"""
@@ -58,17 +62,20 @@ def build_context(hits: list[Hit]) -> str:
     return "\n\n".join(blocks)
 
 
-def ask(question: str, hits: list[Hit], chat, kb_hits: list[Hit] | None = None) -> Answer:
-    """单层问答。`kb_hits` 若给出则作为知识层材料编在原文层之前。"""
-    ordered = list(kb_hits or []) + list(hits)
+def ask(question: str, hits: list[Hit], chat) -> Answer:
+    """问答编排。`hits` 已是**融合排序**后的结果（见 `retrieve.search_fused`）。
+
+    ⚠️ 不再接受「知识层在前」的拼接顺序 —— 编号必须等于结果集的展示顺序，
+    否则出处对不上号（实测踩过：分层拼接让指标从 top-3 96% 掉到 64%）。
+    """
+    ordered = list(hits)
     if not ordered:
         return Answer(
             question=question,
             text="检索没找到相关材料。可以换个说法，或先确认语料已入库（`python src/index.py <语料目录> data/chroma`）。",
         )
     user = f"{CONTEXT_HEADER}\n{build_context(ordered)}\n{QUESTION_TAIL.format(q=question)}"
-    return Answer(question=question, text=chat.chat(SYSTEM_PROMPT, user).strip(),
-                  hits=ordered, kb_hits=list(kb_hits or []))
+    return Answer(question=question, text=chat.chat(SYSTEM_PROMPT, user).strip(), hits=ordered)
 
 
 def format_answer(ans: Answer) -> str:
@@ -79,6 +86,6 @@ def format_answer(ans: Answer) -> str:
     for i, h in enumerate(ans.hits, 1):
         if used and i not in used:
             continue
-        kind = "知识层" if i <= len(ans.kb_hits) else "原文层"
+        kind = "知识层" if h.is_kb else "原文层"
         lines.append(f"  [{i}]（{kind}）{h.cite()}")
     return "\n".join(lines)

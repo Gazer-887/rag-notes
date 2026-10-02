@@ -123,49 +123,75 @@ def main() -> int:
     ap.add_argument("--k", type=int, default=5, help="检索 top-k（默认 5）")
     ap.add_argument("--golden", default=str(GOLDEN))
     ap.add_argument("--with-generation", action="store_true", help="同时调模型生成答案（慢）")
+    ap.add_argument("--kb", action="store_true",
+                    help="跑双层检索并**同时给出与纯原文层的对比**（量化知识层增量）")
+    ap.add_argument("--fused", action="store_true",
+                    help="双层用**融合排序**（默认分层拼接 —— 实测拼接是负增量，见 retrieve.search_fused）")
     args = ap.parse_args()
 
     sys.path.insert(0, str(ROOT / "src"))
     import chromadb
     from chromadb.config import Settings
     from embed import OllamaEmbedder
-    from retrieve import search
+    from retrieve import search, search_fused
 
     items = parse_golden(Path(args.golden))
     if not items:
         print("黄金集解析到 0 题，检查表格格式")
         return 1
-    print(f"黄金集 {len(items)} 题（{Path(args.golden).name}）· top-k = {args.k}\n")
 
     client = chromadb.PersistentClient(path=str(PERSIST), settings=Settings(anonymized_telemetry=False))
     col = client.get_collection("source_chunks")
-    print(f"原文层 {col.count()} 块\n")
+    has_kb = any(c.name == "kb_entries" for c in client.list_collections())
+    kb_col = client.get_collection("kb_entries") if has_kb else None
+
+    use_kb = args.kb and kb_col is not None
+    print(f"黄金集 {len(items)} 题（{Path(args.golden).name}）· top-k = {args.k}"
+          + ("· **双层**（融合排序）" if (use_kb and args.fused)
+             else "· 双层（分层拼接 · 已实测为负增量，仅供对照）" if use_kb
+             else "· 纯原文层"))
+    print(f"原文层 {col.count()} 块"
+          + (f" · 知识层 {kb_col.count()} 条" if use_kb else ""))
+    print()
 
     emb = OllamaEmbedder()
-    results: list[dict] = []
+
+    def run(with_kb: bool) -> list[dict]:
+        results = []
+        for it in items:
+            if with_kb and args.fused:
+                hits = search_fused(client, emb, it["question"], k=args.k)
+            else:
+                hits = []
+                if with_kb:
+                    hits += search(kb_col, emb, it["question"], k=3)
+                hits += search(col, emb, it["question"], k=args.k)
+            rank_doc = rank_frag = None
+            kb_used = 0
+            for i, h in enumerate(hits, 1):
+                stem = Path(h.origin_file).stem if h.origin_file else ""
+                if stem == it["expect_doc"]:
+                    if rank_doc is None:
+                        rank_doc = i
+                    if h.is_kb:
+                        kb_used += 1
+                    if rank_frag is None and any(frag_matches(f, h.meta) for f in it["expect_fragments"]):
+                        rank_frag = i
+            results.append({
+                **{k: it[k] for k in ("no", "kind", "question", "expect_doc")},
+                "rank_doc": rank_doc, "rank_frag": rank_frag, "kb_used": kb_used,
+                "top_hits": [
+                    {"rank": i, "score": round(h.score, 4),
+                     "doc": Path(h.origin_file).stem if h.origin_file else "",
+                     "kb": h.is_kb, "trail": h.trail}
+                    for i, h in enumerate(hits, 1)
+                ],
+            })
+        return results
+
     t0 = time.time()
-    for it in items:
-        hits = search(col, emb, it["question"], k=args.k)
-        rank_doc = None
-        rank_frag = None
-        for i, h in enumerate(hits, 1):
-            stem = Path(h.source_file).stem if h.source_file else ""
-            if stem == it["expect_doc"]:
-                if rank_doc is None:
-                    rank_doc = i
-                if rank_frag is None and any(frag_matches(f, h.meta) for f in it["expect_fragments"]):
-                    rank_frag = i
-        results.append({
-            **{k: it[k] for k in ("no", "kind", "question", "expect_doc")},
-            "rank_doc": rank_doc,
-            "rank_frag": rank_frag,
-            "top_hits": [
-                {"rank": i, "score": round(h.score, 4),
-                 "doc": Path(h.source_file).stem if h.source_file else "",
-                 "trail": h.trail}
-                for i, h in enumerate(hits, 1)
-            ],
-        })
+    results = run(use_kb)
+    base_results = run(False) if use_kb else None
     dt = time.time() - t0
 
     # ── 统计 ────────────────────────────────────────────────
@@ -211,6 +237,33 @@ def main() -> int:
         print(f"  期望 `{r['expect_doc']}`；文件级排第 {r['rank_doc']}，实际落在："
               + " / ".join(h["trail"][:28] for h in r["top_hits"][:2]))
     print()
+
+    if base_results is not None:
+        def rate(res, key, k):
+            return sum(1 for r in res if r[key] and r[key] <= k) / len(res)
+
+        def mrr(res, key):
+            return sum(1 / r[key] for r in res if r[key]) / len(res)
+
+        print("## 知识层到底带来多少增量（唯一硬证据）")
+        print()
+        print("| 配置 | 文件级 top-1 | top-3 | 篇章级 top-1 | top-3 | MRR(文件) |")
+        print("|---|---:|---:|---:|---:|---:|")
+        for name, res in (("纯原文层", base_results), ("双层(知识层 3 + 原文层)", results)):
+            print(f"| {name} | {rate(res,'rank_doc',1):.1%} | {rate(res,'rank_doc',3):.1%} | "
+                  f"{rate(res,'rank_frag',1):.1%} | {rate(res,'rank_frag',3):.1%} | "
+                  f"{mrr(res,'rank_doc'):.3f} |")
+        print()
+        kb_in_top3 = sum(1 for r in results
+                         if any(h["kb"] for h in r["top_hits"][:3 + args.k]))
+        print(f"- 知识层条目进入结果集的题数：**{kb_in_top3}/{len(results)}**")
+        gained = [r["no"] for r, b in zip(results, base_results)
+                  if (r["rank_doc"] or 99) < (b["rank_doc"] or 99)]
+        lost = [r["no"] for r, b in zip(results, base_results)
+                if (b["rank_doc"] or 99) < (r["rank_doc"] or 99)]
+        print(f"- 双层让命中**变好**的题：{gained or '（无）'}")
+        print(f"- 双层让命中**变差**的题：{lost or '（无）'}")
+        print()
 
     out = ROOT / "PLAN" / "黄金集评测结果.json"
     out.write_text(json.dumps({"k": args.k, "n": len(results), "results": results},

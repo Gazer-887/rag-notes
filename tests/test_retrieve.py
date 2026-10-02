@@ -154,3 +154,76 @@ def test_kb_layer_absent_is_not_an_error():
     """知识层未建时返回 False —— 由调用方降级到原文层，而不是抛异常。"""
     assert has_collection(FakeClient(["source_chunks"]), "kb_entries") is False
     assert has_collection(FakeClient(["source_chunks", "kb_entries"]), "kb_entries") is True
+
+
+# --------------------------------------------------------- 知识层（跨 vault）
+
+def _kb_meta(src: str = "diary-26.09.12.md"):
+    return {"doc_type": "kb_entry", "source_file": "同一条知识.md",
+            "src_file": src, "heading_path": "判据必须能红",
+            "date": "2026-09-21"}
+
+
+def test_kb_hit_is_recognised_and_points_to_origin_file():
+    """⚠️ 知识层条目在**另一个 vault**，条目文件名不是原文位置 ⇒ 溯源必须用 `src_file`。
+    用 `source_file` 会让答案指到一个用户根本打不开的文件。"""
+    h = Hit(chunk_id="kb:1", text="t", score=0.8, meta=_kb_meta())
+    assert h.is_kb is True
+    assert h.origin_file == "diary-26.09.12.md"
+    assert h.source_file == "同一条知识.md"
+
+
+def test_kb_cite_shows_entry_and_origin_because_wikilink_wont_cross_vault():
+    h = Hit(chunk_id="kb:1", text="t", score=0.8, meta=_kb_meta())
+    c = h.cite()
+    assert "同一条知识" in c and "diary-26.09.12" in c
+
+
+def test_source_hit_is_not_kb_and_falls_back_to_its_own_file():
+    h = Hit(chunk_id="c1", text="t", score=0.8, meta=_rows()[0]["meta"])
+    assert h.is_kb is False
+    assert h.origin_file == "diary-26.09.12.md"
+    assert h.cite().startswith("[[diary-26.09.12]]")
+
+
+# ------------------------------------------------------------------ 融合排序
+
+class _ScoreCollection(FakeCollection):
+    """按 `dist` 升序返回（=按相似度降序）。"""
+
+    def __init__(self, prefix: str, rows: list[dict]):
+        super().__init__(rows)
+        self.prefix = prefix
+
+
+def test_search_fused_puts_both_layers_in_one_ranking(monkeypatch):
+    """⚠️ 双层必须**融合重排**：分层拼接实测让黄金集 top-3 从 96% 掉到 64%。
+
+    这里造一个知识层条目相似度 0.9（比所有原文块都高），
+    断言它排在第 1 位 —— 证明排序发生在同一个空间里。
+    """
+    import retrieve
+
+    kb_rows = [{"id": "kb:1", "doc": "知识条目原文", "dist": 0.10,
+                "meta": _kb_meta()}]
+    src_rows = [{"id": f"s{i}", "doc": f"原文{i}", "dist": 0.20 + i * 0.1,
+                 "meta": _rows()[i % 3]["meta"]} for i in range(3)]
+
+    client = FakeClient(["source_chunks", "kb_entries"])
+    client.get_collection = lambda name: (_ScoreCollection("kb", kb_rows) if name == "kb_entries"
+                                          else _ScoreCollection("src", src_rows))
+    hits = retrieve.search_fused(client, FakeEmbedder(), "问题", k=4)
+    assert [h.chunk_id for h in hits][0] == "kb:1"
+    assert any(h.is_kb for h in hits) and any(not h.is_kb for h in hits)
+    # 分数必须单调不增
+    assert [round(h.score, 3) for h in hits] == sorted((round(h.score, 3) for h in hits), reverse=True)
+
+
+def test_search_fused_degrades_to_single_layer_when_kb_missing():
+    import retrieve
+
+    client = FakeClient(["source_chunks"])
+    client.get_collection = lambda name: FakeCollection(_rows())
+    hits = retrieve.search_fused(client, FakeEmbedder(), "问题", k=3)
+    assert len(hits) == 3
+    assert all(not h.is_kb for h in hits)

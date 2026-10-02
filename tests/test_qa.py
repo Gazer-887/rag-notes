@@ -20,7 +20,16 @@ class FakeChat:
         return self.reply
 
 
-def _hit(i: int, doc: str = "diary-26.09.12.md", trail: str = "一、今天定了什么事"):
+def _hit(i: int, doc: str = "diary-26.09.12.md", trail: str = "一、今天定了什么事",
+         kb: bool = False):
+    """造一条命中。`kb=True` 走知识层 metadata（另一个 vault 的条目文件 + `src_file`）。"""
+    if kb:
+        return Hit(
+            chunk_id=f"kb:{i}", text=f"条目原文{i}",
+            meta={"doc_type": "kb_entry", "source_file": "一条知识条目.md",
+                  "src_file": "diary-26.09.12.md", "heading_path": trail, "date": "2026-09-12"},
+            score=0.9 - i * 0.1,
+        )
     return Hit(
         chunk_id=f"c{i}",
         text=f"原文{i}",
@@ -66,25 +75,27 @@ def test_format_answer_flags_missing_citations_instead_of_faking_them():
     assert "没有标编号" in format_answer(ans)
 
 
-def test_format_answer_marks_kb_hits_as_knowledge_layer():
-    kb = _hit(0, trail="知识层条目")
+def test_format_answer_marks_layer_by_hit_not_by_position():
+    """⚠️ 融合排序后知识层**不再固定在前 n 个** ⇒ 层标签必须来自 `hit.is_kb`，
+    不能用位置推（那正是分层拼接时代的写法）。"""
+    kb = _hit(0, trail="知识层条目", kb=True)
     src = _hit(1)
-    ans = Answer(question="q", text="甲 [1]，乙 [2]。", hits=[kb, src], kb_hits=[kb])
+    ans = Answer(question="q", text="甲 [1]，乙 [2]。", hits=[src, kb])
     out = format_answer(ans)
-    assert "（知识层）" in out and "（原文层）" in out
+    assert out.index("（原文层）") < out.index("（知识层）")
+    assert ans.n_kb == 1
 
 
-# ------------------------------------------------------------------ 编排
-
-def test_ask_merges_kb_hits_before_source_hits():
-    """知识层编号在前（1 号是知识层），源码层顺延 —— 编号必须唯一可解析。"""
-    chat = FakeChat("用了知识层 [1] 和原文层 [2]。")
-    kb = _hit(0, trail="知识层条目")
-    ans = ask("问题", [_hit(1)], chat, kb_hits=[kb])
-    assert len(ans.hits) == 2
-    assert ans.hits[0] is kb
+def test_ask_numbers_in_given_order_without_reordering():
+    """⚠️ 编号必须等于展示顺序 ⇒ `ask` **不得**再把知识层挪到前面。
+    实测分层拼接会让黄金集 top-3 从 96% 掉到 64%（见 `retrieve.search_fused`）。"""
+    chat = FakeChat("用了原文层 [1]。")
+    src = _hit(1)
+    kb = _hit(0, trail="知识层条目", kb=True)
+    ans = ask("问题", [src, kb], chat)          # 调用方已融合排序，这里原样保留
+    assert ans.hits[0] is src and ans.hits[1] is kb
     user = chat.calls[0][1]
-    assert "[1] 来源：" in user and "[2] 来源：" in user
+    assert user.index("[1] 来源：") < user.index("[2] 来源：")
 
 
 def test_ask_with_no_hits_returns_actionable_hint_not_empty():
