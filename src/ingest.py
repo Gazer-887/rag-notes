@@ -360,11 +360,16 @@ def _split_long(text: str, max_chars: int, overlap: int) -> list[str]:
 
 
 def load_corpus(root: str | Path, pattern: str = "**/*.md", **kwargs) -> list[Chunk]:
-    """加载整个语料目录，返回按文件顺序拼接的 Chunk 列表。
+    """加载语料，返回按文件顺序拼接的 Chunk 列表。
+
+    `root` 可以是**目录**（遍历）或**单个 .md 文件**（增量入库的入口 ——
+    新增一篇笔记时不该被迫重扫整个目录，见 `index.upsert_incremental`）。
 
     kwargs 透传给 `chunk_markdown`（max_chars / overlap / min_chars / source_project 等）。
     """
     root = Path(root)
+    if root.is_file():
+        return chunk_markdown(root, source=root.name, **kwargs)
     chunks: list[Chunk] = []
     for file in sorted(root.glob(pattern)):
         chunks.extend(chunk_markdown(file, source=file.relative_to(root).as_posix(), **kwargs))

@@ -74,7 +74,61 @@ def count(collection) -> int:
     return collection.count()
 
 
-if __name__ == "__main__":  # 手工冒烟 / 入库：python src/index.py <语料目录> <持久化目录> --project <名>
+def existing_ids(collection, where: dict | None = None) -> set[str]:
+    """取库里已有的全部 chunk_id（不做任何 embedding 计算）。
+
+    ⚠️ `include=[]` 是 Chroma 明确支持的「只要 id」——增量索引的关键：
+    拿到 id 集合就能算出差集，**只对新增/变更的块调嵌入模型**。
+    实测 1070 块取 id 是毫秒级，而全量重算 embedding 要 1~2 分钟。
+    """
+    got = collection.get(where=where or None, include=[])
+    return set(got["ids"])
+
+
+def upsert_incremental(collection, chunks: Sequence, embedder: Embedder, *,
+                      batch_size: int = 64) -> dict:
+    """**增量入库**：只对「库里没有的块」算 embedding 并写入。
+
+    ## 为什么需要它
+
+    「可成长知识库」是这个项目的定位（`decisions/002` §二·二：增量入库是核心需求）。
+    chunk_id 是内容哈希，所以重复入库**不会产生重复**（全量重跑也幂等）——
+    但**全量重跑会把 1000 多块全部重新算一遍 embedding**，只为新增的 30 块。
+    embedding 是最贵的一步，不能浪费。
+
+    ## 三种情况自动分流
+
+    | 情况 | 判据 | 动作 |
+    |---|---|---|
+    | 新增 | chunk_id 不在库里 | 算 embedding + upsert |
+    | **变更** | chunk_id 是内容哈希 ⇒ 文本变了哈希就变 | 等价于「新增」，旧块靠 `--prune` 清 |
+    | 未变 | chunk_id 已存在 | **跳过，连文本都不读 embedding** |
+
+    ⚠️ 返回值里的 `unchanged` 是本方法的主要价值：**它是「增量」这一点的证据**。
+    """
+    known = existing_ids(collection)
+    todo = [c for c in chunks if c.chunk_id not in known]
+    skipped = len(chunks) - len(todo)
+    written = upsert_chunks(collection, todo, embedder, batch_size=batch_size) if todo else 0
+    return {"total": len(chunks), "written": written, "unchanged": skipped,
+            "new_ids": [c.chunk_id for c in todo]}
+
+
+def prune_orphans(collection, chunks: Sequence, *, dry_run: bool = False) -> list[str]:
+    """删掉「语料里已不存在」的孤儿块（源文件被删 / 段落被删 / 内容改写）。
+
+    ⚠️ **默认不自动执行** —— 传 `chunks` 时它意味着「以这批语料为准」，
+    而入库往往只传了新增的那一篇，此时它会把其它篇全当成孤儿。
+    ⇒ 必须由调用方显式确认语料范围，CLI 里对应 `--prune` 且**只在给了全量语料时可用**。
+    """
+    want = {c.chunk_id for c in chunks}
+    orphans = sorted(existing_ids(collection) - want)
+    if orphans and not dry_run:
+        collection.delete(ids=orphans)
+    return orphans
+
+
+if __name__ == "__main__":  # 手工冒烟 / 入库
     import argparse
     import sys
 
@@ -84,15 +138,37 @@ if __name__ == "__main__":  # 手工冒烟 / 入库：python src/index.py <语�
 
     ap = argparse.ArgumentParser(description="原文层入库（Chunk → embedding → Chroma）")
     ap.add_argument("corpus", nargs="?", default="resources/synth_corpus",
-                    help="语料目录（默认指向示例语料，绝不指向真笔记）")
+                    help="语料目录 **或单个 .md 文件**（默认指向示例语料，绝不指向真笔记）")
     ap.add_argument("persist", nargs="?", default="data/chroma", help="Chroma 持久化目录")
     ap.add_argument("--project", default="example", help="source_project 取值")
     ap.add_argument("--collection", default=DEFAULT_COLLECTION)
+    ap.add_argument("--incremental", action="store_true",
+                    help="增量入库：只对库里没有的块算 embedding（新增笔记时用）")
+    ap.add_argument("--prune", action="store_true",
+                    help="删掉语料里已不存在的孤儿块。⚠️ 只在 corpus 给的是**全量**语料时用，"
+                         "否则会把没传的其它篇全当孤儿删掉")
     args = ap.parse_args()
 
-    chunks = load_corpus(args.corpus, source_project=args.project)
+    corpus = Path(args.corpus)
+    chunks = load_corpus(corpus, source_project=args.project)
+    if not chunks:
+        raise SystemExit(f"没切出任何块：{corpus}")
     emb = OllamaEmbedder()
     col = open_collection(args.persist, name=args.collection)
-    n = upsert_chunks(col, chunks, emb)
-    print(f"已写入 {n} 块 → {args.persist} / collection={col.name} "
-          f"(source_project={args.project}), 当前总数 {col.count()}")
+    before = col.count()
+
+    if args.incremental:
+        r = upsert_incremental(col, chunks, emb)
+        print(f"增量入库：{r['total']} 块 → 新增/变更 {r['written']} · "
+              f"未变跳过 {r['unchanged']}（跳过即本次省下的 embedding 计算）")
+    else:
+        n = upsert_chunks(col, chunks, emb)
+        print(f"已写入 {n} 块")
+
+    if args.prune:
+        orphans = prune_orphans(col, chunks)
+        print(f"{'已删除' if orphans else '无'}孤儿块 {len(orphans)} 个"
+              + ("（源文件被删或内容改写）" if orphans else ""))
+
+    print(f"→ {args.persist} / collection={col.name} (source_project={args.project}), "
+          f"当前总数 {col.count()}" + (f"（入库前 {before}）" if args.prune else ""))

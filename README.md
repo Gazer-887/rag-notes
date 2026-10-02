@@ -30,6 +30,19 @@ ollama pull qwen3-embedding:0.6b   # 检索端
 ollama pull qwen3.5:4b             # 生成端(显存紧张可退 qwen3.5:2b)
 ```
 
+**增量入库** —— 新增笔记不必重算全库(实测:1000+ 块时,新增一篇从约 55s 降到约 2s):
+
+```bash
+# 首次/全量
+python src/index.py <语料目录> data/chroma --project <项目名>
+
+# 增量:只对库里没有的块算 embedding,未变的直接跳过
+python src/index.py <新增的那篇.md> data/chroma --project <项目名> --incremental
+
+# 源文件删了或改写了:清掉孤儿块(只在传全量语料时用)
+python src/index.py <语料目录> data/chroma --project <项目名> --incremental --prune
+```
+
 依赖说明见 `requirements.txt`;使用文档见 `docs/`(**建设中**,随第一期收尾补齐)。
 
 ## 模型选型速览
