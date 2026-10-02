@@ -30,7 +30,7 @@ ollama pull qwen3-embedding:0.6b   # 检索端
 ollama pull qwen3.5:4b             # 生成端(显存紧张可退 qwen3.5:2b)
 ```
 
-依赖说明见 `requirements.txt`,使用文档见 `docs/`。
+依赖说明见 `requirements.txt`;使用文档见 `docs/`(**建设中**,随第一期收尾补齐)。
 
 ## 模型选型速览
 
