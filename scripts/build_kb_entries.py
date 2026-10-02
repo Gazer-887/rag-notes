@@ -43,16 +43,38 @@ os.environ["no_proxy"] = "*"
 
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW = ROOT / "notes" / "review"
-SNAPSHOT = ROOT / "notes" / "snapshot-2026-10-01"
-SRC = REVIEW / "最终条目集-质检后.jsonl"
-VAULT = ROOT / "Oh_My_RAG"
 PERSIST = ROOT / "data" / "chroma"
 TODAY = date.today().isoformat()
+
+# ⚠️ **不写死私人痕迹**（AGENTS.md 入库边界）：语料目录靠自动发现，项目代号走环境变量。
+#    别人克隆下来默认跑示例值，设 `RAG_NOTES_PROJECT` 即可换成自己的。
+SRC_PROJECT = os.environ.get("RAG_NOTES_PROJECT", "example")
+VAULT_SUBDIR = os.environ.get("RAG_NOTES_VAULT", "Oh_My_RAG")
+
+
+def resolve_snapshot(explicit: str | None = None) -> Path:
+    """定位快照目录：显式参数 > `notes/snapshot-*` 里最新一个 > 报错。
+
+    写死某个带日期的快照目录的问题是：换一批语料就得改代码，
+    而仓库里还留着某个具体日期 —— 那是私人痕迹，不是配置。
+    """
+    if explicit:
+        p = Path(explicit)
+        if not p.exists():
+            raise SystemExit(f"指定的语料目录不存在：{p}")
+        return p
+    cands = sorted((ROOT / "notes").glob("snapshot-*"), key=lambda p: p.name)
+    cands = [p for p in cands if p.is_dir()]
+    if not cands:
+        raise SystemExit("找不到语料目录：显式传 --snapshot，或在 notes/ 下放 snapshot-* 目录")
+    return cands[-1]
 
 MIN_QUOTE_LEN = 40          # 默认只给长原文建条目（见「未决」：短原文该不该建）
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*]')
 SENT_END = re.compile(r"[。！？!?；;\n]")
 SOFT_END = "，,、：: "
+
+SRC = REVIEW / "最终条目集-质检后.jsonl"
 
 
 # ── 标题：从原文里取第一个完整句 ───────────────────────────────────────────────
@@ -132,7 +154,7 @@ def locate_line(full_text: str, quote: str) -> str | None:
 
 # ── 数据源 ───────────────────────────────────────────────────────────────────
 
-def load_pool(min_quote_len: int) -> tuple[list[dict], dict[str, str]]:
+def load_pool(min_quote_len: int, snapshot: Path) -> tuple[list[dict], dict[str, str]]:
     """候选池 = 最终条目集 ∩ (逐字校验过) ∩ (长原文) − (⛔ 建议删) − (同义簇冗余)。
 
     同义簇只取**第一条**当代表，其余条目的 ID 记进 `related`（一跳图扩展的边）。
@@ -158,7 +180,7 @@ def load_pool(min_quote_len: int) -> tuple[list[dict], dict[str, str]]:
 
     def read_source(doc: str) -> str | None:
         if doc not in _src_cache:
-            for cand in (SNAPSHOT / f"diary-{doc}.md", SNAPSHOT / f"{doc}.md"):
+            for cand in (snapshot / f"diary-{doc}.md", snapshot / f"{doc}.md"):
                 if cand.exists():
                     _src_cache[doc] = cand.read_text(encoding="utf-8")
                     break
@@ -215,7 +237,8 @@ def load_pool(min_quote_len: int) -> tuple[list[dict], dict[str, str]]:
 # ── 条目渲染 ─────────────────────────────────────────────────────────────────
 
 def render(r: dict, *, title: str, type_: str, tags: list[str], related: list[str],
-           section: str, doc: str, verbatim_source: str = "exact") -> str:
+           section: str, doc: str, snapshot_name: str,
+           verbatim_source: str = "exact") -> str:
     L = ["---",
          f"title: {title}",
          f"type: {type_}",
@@ -239,7 +262,7 @@ def render(r: dict, *, title: str, type_: str, tags: list[str], related: list[st
          # 「一句定义」= 原文逐字（向量检索的主文本）
          " ".join(r["quote"].split()),
          "",
-         f"> 出处：`notes/snapshot-2026-10-01/diary-{doc}.md` › {section}",
+         f"> 出处：`{snapshot_name}/diary-{doc}.md` › {section}",
          "> 状态：**verbatim** —— 本条正文为原文逐字，未经人工审核；"
          "以原文为准。",
          ""]
@@ -251,13 +274,22 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="只跑逐字校验，不写文件")
     ap.add_argument("--min-quote-len", type=int, default=MIN_QUOTE_LEN,
                     help=f"原文短于此长度不建条目（默认 {MIN_QUOTE_LEN}）")
+    ap.add_argument("--snapshot", default=None,
+                    help="快照语料目录（默认自动取 notes/snapshot-* 里最新一个）")
+    ap.add_argument("--vault", default=None,
+                    help=f"成品库目录（默认 {VAULT_SUBDIR}）")
     ap.add_argument("--index", action="store_true", help="构建后顺带索引到 kb_entries")
     args = ap.parse_args()
 
-    kept, aux = load_pool(args.min_quote_len)
+    snapshot = resolve_snapshot(args.snapshot)
+    vault = ROOT / (args.vault or VAULT_SUBDIR)
+    kept, aux = load_pool(args.min_quote_len, snapshot)
     st = aux["stats"]
     related_map = aux["related"]
 
+    print(f"语料目录：{snapshot.relative_to(ROOT) if snapshot.is_relative_to(ROOT) else snapshot}")
+    print(f"成品库　：{vault.relative_to(ROOT) if vault.is_relative_to(ROOT) else vault}")
+    print(f"项目代号：{SRC_PROJECT}（可用环境变量 RAG_NOTES_PROJECT 覆盖）")
     print(f"候选池 {st['total']} 条")
     print(f"  −⛔ 机器判死        {len(st['dropped_pre']):4d}")
     print(f"  −逐字查无此句      {len(st['fail_quote']):4d}")
@@ -284,34 +316,34 @@ def main() -> int:
             "verbatim_source": r.get("verbatim_source", "exact"),
         })
 
-    VAULT.mkdir(exist_ok=True)
-    (VAULT / "说明.md").write_text(
+    vault.mkdir(exist_ok=True)
+    (vault / "说明.md").write_text(
         f"# Oh_My_RAG · 知识层成品库\n\n"
         f"**{len(entries)} 条** `verbatim` 条目，全部由 `scripts/build_kb_entries.py` "
         f"于 {TODAY} 逐字生成。\n\n"
         f"- 正文 = 原文逐字，**未经人工审核**（定案见 `NOTEBOOK/decisions/006`）\n"
-        f"- 溯源：每条 `source_loc` 指向 `notes/snapshot-2026-10-01/` 下的快照原文\n"
+        f"- 溯源：每条 `source_loc` 指向 `{snapshot.name}/` 下的快照原文\n"
         f"- 文件名 = 标题（Obsidian 惯例）；Windows 非法字符已替换为 `-`\n"
         f"- ⚠️ **以原文为准**：条目由机器整理，若与原文不一致，信原文\n",
         encoding="utf-8")
     for e in entries:
         row = {"quote": e["text"]}
-        (VAULT / e["file"]).write_text(
+        (vault / e["file"]).write_text(
             render(row, title=e["title"], type_=e["type"], tags=e["tags"],
-                   related=e["related"], section=e["section"], doc=e["doc"],
+                   related=e["related"], section=e["section"], doc=e["doc"], snapshot_name=snapshot.name,
                    verbatim_source=e["verbatim_source"]), encoding="utf-8")
-    print(f"\n已写出 {len(entries)} 个条目 → {VAULT.relative_to(ROOT)}/")
+    print(f"\n已写出 {len(entries)} 个条目 → {vault.relative_to(ROOT)}/")
 
     # 逐字保真率复检（构建后从磁盘回读，证明写出去的和原文一致）
     bad = 0
     for e in entries:
-        body = (VAULT / e["file"]).read_text(encoding="utf-8")
+        body = (vault / e["file"]).read_text(encoding="utf-8")
         if norm(e["text"]) not in norm(body):
             bad += 1
     print(f"逐字保真率：{(len(entries)-bad)/max(1,len(entries)):.1%}"
           f"（{len(entries)-bad}/{len(entries)}，磁盘回读复检）")
 
-    meta_out = VAULT.parent / "notes" / "review" / "知识层条目索引.json"
+    meta_out = REVIEW / "知识层条目索引.json"
     meta_out.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"条目清单（供索引器用）→ {meta_out.relative_to(ROOT)}")
 
@@ -331,7 +363,7 @@ def main() -> int:
             chunks.append(Chunk(
                 text=e["text"], source=e["file"], heading_path=[e["title"]],
                 meta={
-                    "source_project": "jiushililu", "domain": "notes",
+                    "source_project": SRC_PROJECT, "domain": "notes",
                     "doc_type": "kb_entry", "date": e["doc"], "batch": "kb-001",
                     "heading_path": e["title"], "chunk_index": 0,
                     "chunk_id": f"kb:{e['id']}", "source_file": e["file"],

@@ -107,7 +107,7 @@ def search(
 ) -> list[Hit]:
     """单层检索：返回按相似度降序的 top-k。
 
-    `where` 走 Chroma 原生过滤（如 `{"source_project": "jiushililu"}`）。
+    `where` 走 Chroma 原生过滤（如 `{"source_project": "example"}`）。
     ⚠️ query 侧必须用 `embed_query`（拼 instruction 前缀），不能复用 passage 侧 ——
     否则召回会明显变差，见 `embed.py` 的设计说明。
     """

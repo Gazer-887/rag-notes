@@ -58,7 +58,7 @@ def _rows():
                 "source_file": "diary-26.09.12.md",
                 "heading_path": "2026-09-12 · 下半程 > 修「回滚失败」 > 二、为什么",
                 "date": "2026-09-12",
-                "source_project": "jiushililu",
+                "source_project": "example",
             },
         },
         {
@@ -70,7 +70,7 @@ def _rows():
                 "source_file": "diary-26.09.12.md",
                 "heading_path": "2026-09-13 · 凌晨 > 三、追加",
                 "date": "2026-09-13",
-                "source_project": "jiushililu",
+                "source_project": "example",
             },
         },
         {
@@ -131,9 +131,9 @@ def test_search_uses_embed_query_not_embed_documents():
 
 def test_search_passes_where_filter_to_collection():
     col = FakeCollection(_rows())
-    hits = search(col, FakeEmbedder(), "x", k=3, where={"source_project": "jiushililu"})
-    assert col.last_kwargs["where"] == {"source_project": "jiushililu"}
-    assert all(h.meta["source_project"] == "jiushililu" for h in hits)
+    hits = search(col, FakeEmbedder(), "x", k=3, where={"source_project": "example"})
+    assert col.last_kwargs["where"] == {"source_project": "example"}
+    assert all(h.meta["source_project"] == "example" for h in hits)
     assert len(hits) == 2
 
 

@@ -32,16 +32,21 @@ SYSTEM_PROMPT = """你是私人笔记的问答助手。严格遵守这几条：
 3. **材料里没有答案就直说「材料里没写到」**，然后可以指出哪几篇可能相关（给编号）。绝对不要猜。
 4. 同一篇材料里有多条相关的，都用上。
 5. 用简体中文，简洁直接。不复述原文原话，改成自己的话；但保留具体数字、命令、路径等可核对细节。
-6. **语境锚定**：材料是一个人的开发日记，项目叫「九十里路」。材料里出现的
-   「那个软件」「它」「这个项目」「这个软件」**默认指主人的项目**，不是通用概念。
-   用户问「软件是什么」而材料只有这一个项目时，按「主人的这个软件是什么」理解，
-   并在答案开头点明你这样理解了。
+6. **语境锚定**：材料是某个人自己写的项目开发笔记。材料里出现的
+   「那个软件」「它」「这个项目」**默认指材料里那个项目本身**，不是通用概念。
+   用户问「软件是什么」而材料里只有这一个项目时，按「材料里这个项目是什么」理解，
+   并在答案开头点明你这样理解了。{project_hint}
 7. 若问题问的是**通用概念**（如「什么是 RAG」）而材料里恰好有他的思考，
    优先答**他怎么想的**（那是这个库的价值），而不是教科书定义。
 8. **⚠️ 修订表优先级最高**：材料开头如果有「⛔ 已被修订的内容」这类表格，
    那么答案里**凡涉及表中任何条目**（模型名、工具名、路径、数字），一律以该表为准，
    并明确写出「原写法 X 已修订为 Y」。若正文与修订表冲突，**不要沉默地用旧说法**。
    实测：不加这条规则时，模型会无视置顶的修订表，继续引用正文里的过时写法。"""
+
+# ⚠️ 项目名**不写死在 prompt 里**（AGENTS.md 入库边界：代码不得含私人痕迹）。
+# 默认靠第 6 条的泛化措辞 + 材料自身提供的信息（立项类笔记里通常写明了项目名与定位）
+# 就够了；确需强调时由调用方注入（`cli.py --project-name`）。
+PROJECT_HINT = "\n   本库项目代号是「{name}」，提到它时用这个名字。"
 
 CONTEXT_HEADER = "【材料】"
 QUESTION_TAIL = "\n\n【问题】{q}"
@@ -64,6 +69,12 @@ class Answer:
         return sorted({int(m) for m in re.findall(r"\[(\d{1,2})\]", self.text)})
 
 
+def build_system(project_name: str | None = None) -> str:
+    """生成 system prompt。`project_name` 为空则不注入项目名（见上方常量区的说明）。"""
+    hint = PROJECT_HINT.format(name=project_name) if project_name else ""
+    return SYSTEM_PROMPT.format(project_hint=hint)
+
+
 def build_context(hits: list[Hit]) -> str:
     """把命中拼成带编号的材料清单。编号从 1 开始。
 
@@ -76,11 +87,13 @@ def build_context(hits: list[Hit]) -> str:
     return "\n\n".join(blocks)
 
 
-def ask(question: str, hits: list[Hit], chat, pinned: list[Hit] | None = None) -> Answer:
+def ask(question: str, hits: list[Hit], chat, pinned: list[Hit] | None = None,
+        project_name: str | None = None) -> Answer:
     """问答编排。`hits` 已是**融合排序**后的结果（见 `retrieve.search_fused`）。
 
     `pinned` = **常驻材料**，无条件排在最前且不参与排序（见 `retrieve.find_pinned`
     的实测说明：写进文件里的修订章节召不回来，只有常驻才生效）。
+    `project_name` = 可选的项目名注入（默认不注入，避免代码里带私人痕迹）。
 
     ⚠️ 不再接受「知识层在前」的拼接顺序 —— 编号必须等于结果集的展示顺序，
     否则出处对不上号（实测踩过：分层拼接让指标从 top-3 96% 掉到 64%）。
@@ -92,7 +105,8 @@ def ask(question: str, hits: list[Hit], chat, pinned: list[Hit] | None = None) -
             text="检索没找到相关材料。可以换个说法，或先确认语料已入库（`python src/index.py <语料目录> data/chroma`）。",
         )
     user = f"{CONTEXT_HEADER}\n{build_context(ordered)}\n{QUESTION_TAIL.format(q=question)}"
-    return Answer(question=question, text=chat.chat(SYSTEM_PROMPT, user).strip(), hits=ordered)
+    return Answer(question=question, text=chat.chat(build_system(project_name), user).strip(),
+                  hits=ordered)
 
 
 def format_answer(ans: Answer) -> str:

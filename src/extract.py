@@ -17,8 +17,8 @@
 只抽可独立成立的 / 宁缺毋滥 / 必给原文定位 / 不得编造 / 给 related 建议。
 
 用法：
-    python src/extract.py notes/snapshot-2026-10-01/diary-26.09.09.md --dry-run
-    python src/extract.py notes/snapshot-2026-10-01/diary-26.09.09.md
+    python src/extract.py <语料目录>/<日记文件>.md --dry-run
+    python src/extract.py <语料目录>/<日记文件>.md
 """
 from __future__ import annotations
 

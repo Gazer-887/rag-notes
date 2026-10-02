@@ -29,6 +29,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW = ROOT / "notes" / "review"
+
+# ⚠️ 不写死某个带日期的快照目录：换一批语料就得改代码，仓库里还会留着
+#    某个具体日期（那是私人痕迹，不是配置）。改成自动发现。
+def _resolve_snapshot() -> Path:
+    cands = sorted((p for p in (ROOT / "notes").glob("snapshot-*") if p.is_dir()),
+                   key=lambda p: p.name)
+    return cands[-1] if cands else ROOT / "notes" / "snapshot"
+
+SNAPSHOT = _resolve_snapshot()
 ROW_RE = re.compile(
     r"^\|\s*([0-9]{2}\.[0-9]{2}\.[0-9]{2}#\d{3})\s*\|\s*(留|删|疑)\s*\|\s*(.*?)\s*\|\s*$"
 )
@@ -62,7 +71,7 @@ _CTX_CACHE: dict[str, list[str]] = {}
 def context_of(doc: str, quote: str, span: int = 3) -> str:
     """从原始日记里取该句附近的原文 —— 半句碎片脱离上下文根本判不了。"""
     if doc not in _CTX_CACHE:
-        p = ROOT / "notes" / "snapshot-2026-10-01" / f"diary-{doc}.md"
+        p = SNAPSHOT / f"diary-{doc}.md"
         _CTX_CACHE[doc] = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
     lines = _CTX_CACHE[doc]
     key = re.sub(r"\s+", "", quote)[:12]

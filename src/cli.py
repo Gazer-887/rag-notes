@@ -56,6 +56,8 @@ def main() -> int:
     ap.add_argument("--base-url", default="http://127.0.0.1:11434")
     ap.add_argument("--show-hits", action="store_true", help="打印检索到的原文块")
     ap.add_argument("--project", default=None, help="只检索某个 source_project（默认全部）")
+    ap.add_argument("--project-name", default=None,
+                    help="可选：把项目名注入 prompt（默认不注入 —— 代码里不留私人痕迹）")
     args = ap.parse_args()
 
     sys.path.insert(0, str(ROOT / "src"))
@@ -108,7 +110,8 @@ def main() -> int:
                 print(f"[{i}]（{tag}）{h.label()}  (相似 {h.score:.3f})")
                 print(f"    {h.text.strip()[:120].replace(chr(10), ' ')}…")
             print()
-        print(format_answer(ask(question, hits, chat, pinned=pinned)))
+        print(format_answer(ask(question, hits, chat, pinned=pinned,
+                                     project_name=args.project_name)))
         print()
 
     if args.question:

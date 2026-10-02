@@ -11,7 +11,9 @@ import io
 import re
 from pathlib import Path
 
-ROOT = Path(r'D:/rag-notes')
+# ⚠️ **不要写死绝对路径**（曾写死过某台机器的项目目录，换机器直接崩）；
+# 一律从本文件位置反推项目根 —— 这样仓库克隆到哪都能跑。
+ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'DIARY' / '术语词典.md'
 DST = ROOT / 'notes' / 'corpus-terms' / '术语词典.md'
 
