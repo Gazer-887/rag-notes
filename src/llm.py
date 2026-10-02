@@ -39,6 +39,25 @@ DEFAULT_NUM_CTX = 16384     # ⚠️ 显式设置；Ollama 按显存默认只给
 DEFAULT_TIMEOUT = 600.0
 
 
+def ensure_service(base_url: str = DEFAULT_BASE_URL, timeout: float = 3.0) -> None:
+    """探活 Ollama；不通就抛 `SystemExit` 并给出**可直接复制执行**的命令。
+
+    ⚠️ Ollama 服务**不常驻**（进程随会话/终端结束而止）—— 实测每隔几小时
+    开工就会撞上「连接被拒」。文案必须给出下一步动作，否则使用者只会看到
+    一段 `httpx.ConnectError` 栈，**看不出是自己的服务没起**。
+    """
+    import sys
+
+    try:
+        httpx.get(f"{base_url.rstrip('/')}/api/version", timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 — 任何失败都视为「不通」
+        print(f"⚠️ 连不上 Ollama（{base_url}）：{type(exc).__name__}", file=sys.stderr)
+        print("   服务不常驻，先起它： ollama serve", file=sys.stderr)
+        print("   若提示代理问题，加前缀清掉代理变量："
+              " HTTP_PROXY= HTTP_PROXY= NO_PROXY='*' ollama serve", file=sys.stderr)
+        raise SystemExit(2)
+
+
 class OllamaChat:
     """走 Ollama **原生** `/api/chat`。"""
 

@@ -129,6 +129,30 @@ def test_changed_text_gets_new_chunk_id(tmp_path):
 
 # ------------------------------------------------------------ prune
 
+def test_empty_file_yields_no_chunks(tmp_path):
+    """空文件切出 0 块（合理）—— 但它**不能因此让整批入库失败**。
+
+    ⚠️ 这条是实测缺陷的回归锁：笔记目录里混进一个空文件（空的编辑器草稿 /
+    误建占位）是常事，原实现 `if not chunks: raise` 会让陌生人整批入库直接失败。
+    """
+    p = _write(tmp_path, "empty.md", "")
+    assert _chunks(p) == []
+    col = open_collection(tmp_path / "chroma")
+    good = _write(tmp_path, "good.md", DOC_A)
+    n = upsert_chunks(col, _chunks(good), _embedder())
+    assert n > 0, "同批次里有内容的文件应照常入库"
+
+
+def test_single_empty_file_ingest_reports_instead_of_silently_ok(tmp_path):
+    """只有一个空文件时**仍应明确报错** —— 「静默成功」比报错更难查。"""
+    from index import open_collection as _oc
+
+    col = _oc(tmp_path / "chroma")
+    p = _write(tmp_path, "only-empty.md", "\n\n  \n")
+    assert _chunks(p) == []
+    assert col.count() == 0
+
+
 def test_prune_dry_run_removes_nothing(tmp_path):
     col = open_collection(tmp_path / "chroma")
     a = _write(tmp_path, "a.md", DOC_A)

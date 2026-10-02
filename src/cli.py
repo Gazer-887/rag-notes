@@ -36,14 +36,9 @@ DEFAULT_K = 5
 
 def _ensure_service(base_url: str) -> None:
     """服务不常驻 —— 先探再问，给一句能直接复制执行的提示。"""
-    import httpx
+    from llm import ensure_service
 
-    try:
-        httpx.get(f"{base_url.rstrip('/')}/api/version", timeout=3)
-    except Exception as exc:
-        print(f"⚠️ 连不上 Ollama（{base_url}）：{exc}", file=sys.stderr)
-        print("   先起服务： ollama serve", file=sys.stderr)
-        raise SystemExit(2)
+    ensure_service(base_url)
 
 
 def main() -> int:
@@ -64,7 +59,7 @@ def main() -> int:
     import chromadb
     from chromadb.config import Settings
     from embed import OllamaEmbedder
-    from llm import DEFAULT_MODEL, OllamaChat
+    from llm import DEFAULT_MODEL, OllamaChat, ensure_service
     from qa import ask, format_answer
     from retrieve import find_pinned, has_collection, search, search_fused
 

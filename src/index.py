@@ -151,8 +151,18 @@ if __name__ == "__main__":  # 手工冒烟 / 入库
 
     corpus = Path(args.corpus)
     chunks = load_corpus(corpus, source_project=args.project)
+    # ⚠️ **空文件不能让整批失败**（实测：`load_corpus` 对空文件返回 0 块，
+    # 而笔记目录里混进一个空文件是常事 —— 空的编辑器草稿 / 误建的占位）。
+    # 所以只有「全部切不出块」才算错误；部分为空时跳过并报数。
+    n_files = 1 if corpus.is_file() else len([p for p in corpus.rglob("*.md")])
+    n_empty = n_files - len({c.source for c in chunks})
     if not chunks:
-        raise SystemExit(f"没切出任何块：{corpus}")
+        # ⚠️ 本段在 `if __name__ == "__main__"` 的模块级块里，没有函数可 return
+        if n_files:
+            raise SystemExit(f"⚠️ {n_files} 个文件都切不出块（内容为空？）—— 没有什么可入库")
+        raise SystemExit(f"⚠️ 没找到 .md 文件：{corpus}")
+    if n_empty > 0:
+        print(f"ℹ️ 跳过 {n_empty} 个空/无内容文件（不影响其余入库）")
     emb = OllamaEmbedder()
     col = open_collection(args.persist, name=args.collection)
     before = col.count()

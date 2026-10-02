@@ -1,59 +1,87 @@
 # rag-notes
 
-基于 RAG(检索增强生成)的私人笔记本地问答系统——把个人 Markdown 笔记变成「先翻资料、再作答」的开卷问答助手。
+把个人 Markdown 笔记变成「先翻资料、再作答」的开卷问答助手。**全本地运行，笔记不出本机。**
+
+面向「复盘自己的笔记」设计：知识与日期解耦 —— 你问的是「我当时为什么这么定」，
+不是「我上周二写了什么」。
 
 ## 特性
 
-- **全本地架构**:Ollama 推理 + 本地 embedding + Chroma 向量库,笔记数据不出本机
-- **双层知识库**:知识层(条目,一问即知)+ 原文层(原文切块,溯源/复盘);知识与日期解耦
-- **中文优先**:生成 `qwen3.5:4b`(备选 `qwen3.5:2b`),检索 `qwen3-embedding:0.6b`
-- **引用溯源**:答案附带笔记出处,可回查原文
-- **可成长**:增量入库,新笔记直接追加,不必全量重建
+- **全本地**：Ollama 推理 + 本地嵌入 + Chroma 向量库，无任何云端调用
+- **答案带出处**：每个结论标 `[n]`，末尾给出可点开的原文位置
+- **诚实**：材料里没有就明说没有，不用模型自己的知识糊弄你
+- **可成长**：新增笔记只索引新增的块（实测 1000+ 块时，新增一篇约 2 秒 vs 全量 1 分钟）
+- **双层知识库**：知识层（一问即知）+ 原文层（切块溯源），两套数据都在本地
+
+实测（20 篇日记 / 1070 块 / 25 题人工标注集）：**检索命中率 top-3 96%**，MRR 0.873。
 
 ## 架构
 
 ```
-离线建库(双层)
-  原文层  Markdown → 清洗切块 → embedding(qwen3-embedding:0.6b)→ Chroma[source_chunks]
-  知识层  原文 → LLM 抽候选 → 人工审核 → 知识条目 → embedding → Chroma[kb_entries]
+离线建库（双层）
+  原文层  Markdown → 清洗切块 → embedding → Chroma[source_chunks]
+  知识层  原文 → 逐字摘出要点 → 人工/机器校验 → embedding → Chroma[kb_entries]
 
 在线问答
-  问题 → 检索知识层 top-k → 标签 / 一跳图扩展 → 拼 prompt → qwen3.5:4b → 答案 + 溯源原文
+  问题 → 两层候选合并 → 按相似度融合重排 → 拼 prompt → 生成 → 答案 + 原文出处
 ```
 
-## 快速开始(第一期施工中)
+> 两层**在同一个排序空间里竞争**（融合重排）。分层拼接实测会把 top-3 命中率从 96% 打到 64% ——
+> 详见 `NOTEBOOK/decisions/006`（该项目开发笔记，不在仓库内）。
+
+## 快速开始
 
 ```bash
-# 环境:conda env ai_env + Ollama 已装
 pip install -r requirements.txt
-ollama pull qwen3-embedding:0.6b   # 检索端
-ollama pull qwen3.5:4b             # 生成端(显存紧张可退 qwen3.5:2b)
+ollama pull qwen3-embedding:0.6b   # 检索端（约 0.6 GB）
+ollama pull qwen3.5:4b             # 生成端（约 2.7 GB）
+
+# 先用示例语料验证一遍（独立库路径，不会混进你自己的笔记）
+python src/index.py resources/synth_corpus data/chroma-example --project example
+python src/cli.py "这些示例讲了什么？" --persist data/chroma-example
+
+# 换成你自己的笔记
+python src/index.py ~/my-notes data/chroma --project 我的项目
+python src/cli.py "那个 bug 的根因是什么？"
+python src/cli.py -i                                    # 交互模式
 ```
 
-**增量入库** —— 新增笔记不必重算全库(实测:1000+ 块时,新增一篇从约 55s 降到约 2s):
+**详细说明见 [`docs/使用文档.md`](docs/使用文档.md)** —— 装环境、指向自己的笔记、
+怎么提问、常见问题。
+
+## 模型选型
+
+| 位置 | 模型 | 体积 | 说明 |
+|---|---|---|---|
+| 检索 | `qwen3-embedding:0.6b` | 0.6 GB | 1024 维；query 侧需自拼 instruction 前缀 |
+| 生成 | `qwen3.5:4b` | 2.7 GB | 默认；显存紧张退 `qwen3.5:2b`，但归纳质量明显下降 |
+
+**模型许可与代码许可相互独立**：本项目代码 MIT；`qwen3.5` 为 Apache-2.0；
+`qwen3-embedding` 为通义商用许可（非 Apache/MIT），商用前请自行确认条款。
+
+## 隐私
+
+笔记内容只在本机被切块、向量化、检索与生成；不接云端 API、不进任何 git 仓库与交付物。
+唯一的「离开本机」动作是你自己复制答案。
+
+## 仓库结构
+
+```
+src/        切块 / 嵌入 / 索引 / 检索 / 问答编排 / CLI
+scripts/    入库冒烟、评测、私人痕迹检查、批量工具
+tests/      70 项单元测试（离线可跑，不占显存）
+resources/  合成示例语料（含通信领域三篇，不含任何私人内容）
+docs/       使用文档
+```
+
+## 自检
 
 ```bash
-# 首次/全量
-python src/index.py <语料目录> data/chroma --project <项目名>
-
-# 增量:只对库里没有的块算 embedding,未变的直接跳过
-python src/index.py <新增的那篇.md> data/chroma --project <项目名> --incremental
-
-# 源文件删了或改写了:清掉孤儿块(只在传全量语料时用)
-python src/index.py <语料目录> data/chroma --project <项目名> --incremental --prune
+python -m pytest -q                       # 单元测试
+python scripts/smoke_example.py           # 端到端冒烟 + 畸形输入鲁棒性矩阵
+python scripts/check_no_private_traces.py # 入库文件私人痕迹检查
 ```
 
-依赖说明见 `requirements.txt`;使用文档见 `docs/`(**建设中**,随第一期收尾补齐)。
+## 许可证
 
-## 模型选型速览
-
-| 位置 | 模型 | 体积 | 备注 |
-|---|---|---|---|
-| 生成 | `qwen3.5:4b` | 2.7GB(实测,2026-10-02) | **主推**(`src/llm.py` 默认);备选 `qwen3.5:2b`,抽取准确率明显更低 |
-| 检索 | `qwen3-embedding:0.6b` | 0.6GB | 1024 维;query 侧需自拼 instruction 前缀 |
-
-**模型许可与代码许可相互独立**:本项目代码采用 MIT;`qwen3.5` 为 Apache-2.0;`qwen3-embedding` 为通义商用许可(非 Apache/MIT),商用前请自行确认条款。
-
-## 隐私约定
-
-真笔记仅在本机检索与推理;不接云端 API、不进任何 git 仓库与交付物。
+MIT，见 [`LICENSE`](LICENSE)。模型许可见上方说明。
