@@ -135,6 +135,29 @@ def search(
     return out
 
 
+def find_pinned(collection, keyword: str, *, where: dict | None = None) -> list[Hit]:
+    """捞「常驻材料」：heading_path 含 `keyword` 的块。
+
+    ## 为什么需要它（2026-10-02 实测）
+
+    `DIARY/术语词典.md` 里有几个选型已被 `decisions/002` 修订（原样答会给出
+    过时事实）。修订说明写成了文件里的独立章节 —— **实测召不回来**：
+    问「什么是RAG」时 top-5 全是 RAG 定义本身，相似度 0.72~0.81，
+    而那张修订表只有 0.4 上下，**永远进不了 top-k**。
+
+    ⇒ 结论：**只放在独立章节里的修订信息等于不存在** —— 它得先被检索到才起作用，
+    而它存在的意义恰恰是纠正那些**被检索到**的内容。
+    唯一可靠做法：把它当**常驻材料**，无条件放在材料最前。
+    """
+    got = collection.get(where=where or None, include=["documents", "metadatas"])
+    hits: list[Hit] = []
+    for cid, doc, meta in zip(got["ids"], got["documents"], got["metadatas"]):
+        meta = dict(meta or {})
+        if keyword in (meta.get("heading_path") or ""):
+            hits.append(Hit(chunk_id=cid, text=doc or "", meta=meta, score=1.0))
+    return hits
+
+
 def search_fused(
     client,
     embedder,

@@ -37,7 +37,11 @@ SYSTEM_PROMPT = """你是私人笔记的问答助手。严格遵守这几条：
    用户问「软件是什么」而材料只有这一个项目时，按「主人的这个软件是什么」理解，
    并在答案开头点明你这样理解了。
 7. 若问题问的是**通用概念**（如「什么是 RAG」）而材料里恰好有他的思考，
-   优先答**他怎么想的**（那是这个库的价值），而不是教科书定义。"""
+   优先答**他怎么想的**（那是这个库的价值），而不是教科书定义。
+8. **⚠️ 修订表优先级最高**：材料开头如果有「⛔ 已被修订的内容」这类表格，
+   那么答案里**凡涉及表中任何条目**（模型名、工具名、路径、数字），一律以该表为准，
+   并明确写出「原写法 X 已修订为 Y」。若正文与修订表冲突，**不要沉默地用旧说法**。
+   实测：不加这条规则时，模型会无视置顶的修订表，继续引用正文里的过时写法。"""
 
 CONTEXT_HEADER = "【材料】"
 QUESTION_TAIL = "\n\n【问题】{q}"
@@ -61,20 +65,27 @@ class Answer:
 
 
 def build_context(hits: list[Hit]) -> str:
-    """把命中拼成带编号的材料清单。编号从 1 开始。"""
+    """把命中拼成带编号的材料清单。编号从 1 开始。
+
+    ⚠️ 编号必须**严格等于展示顺序** —— 出处明细按编号回查（`format_answer`），
+    顺序错位会让答案指向错误的原文。
+    """
     blocks = []
     for i, h in enumerate(hits, 1):
         blocks.append(f"[{i}] 来源：{h.label()}\n{h.text.strip()}")
     return "\n\n".join(blocks)
 
 
-def ask(question: str, hits: list[Hit], chat) -> Answer:
+def ask(question: str, hits: list[Hit], chat, pinned: list[Hit] | None = None) -> Answer:
     """问答编排。`hits` 已是**融合排序**后的结果（见 `retrieve.search_fused`）。
+
+    `pinned` = **常驻材料**，无条件排在最前且不参与排序（见 `retrieve.find_pinned`
+    的实测说明：写进文件里的修订章节召不回来，只有常驻才生效）。
 
     ⚠️ 不再接受「知识层在前」的拼接顺序 —— 编号必须等于结果集的展示顺序，
     否则出处对不上号（实测踩过：分层拼接让指标从 top-3 96% 掉到 64%）。
     """
-    ordered = list(hits)
+    ordered = list(pinned or []) + list(hits)
     if not ordered:
         return Answer(
             question=question,

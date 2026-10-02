@@ -64,7 +64,7 @@ def main() -> int:
     from embed import OllamaEmbedder
     from llm import DEFAULT_MODEL, OllamaChat
     from qa import ask, format_answer
-    from retrieve import has_collection, search, search_fused
+    from retrieve import find_pinned, has_collection, search, search_fused
 
     if not args.question and not args.interactive:
         ap.error("给个问题，或用 -i 进交互模式")
@@ -90,6 +90,12 @@ def main() -> int:
     chat = OllamaChat(model=args.model or DEFAULT_MODEL, base_url=args.base_url)
     where = {"source_project": args.project} if args.project else None
 
+    # 常驻材料：术语词典里的「已被修订的内容」——实测放进文件里召不回来，
+    # 必须无条件排在材料最前，否则答案会引用已作废的选型（见 retrieve.find_pinned）
+    pinned = find_pinned(col, "已被修订", where={"source_project": "terms"})
+    if pinned:
+        print(f"⚠️ 常驻修订提示 {len(pinned)} 块已置顶（术语词典里有选型已被 decisions/002 修订）\n")
+
     def do(question: str) -> None:
         # ⚠️ 双层用**融合排序**而非分层拼接（实测拼接会让 top-3 从 96% 掉到 64%，
         #    见 `retrieve.search_fused` 的说明）。未建知识层时自然退化为单层。
@@ -102,7 +108,7 @@ def main() -> int:
                 print(f"[{i}]（{tag}）{h.label()}  (相似 {h.score:.3f})")
                 print(f"    {h.text.strip()[:120].replace(chr(10), ' ')}…")
             print()
-        print(format_answer(ask(question, hits, chat)))
+        print(format_answer(ask(question, hits, chat, pinned=pinned)))
         print()
 
     if args.question:
