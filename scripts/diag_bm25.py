@@ -52,6 +52,8 @@ def evaluate(items, client, emb, cfg: str) -> tuple[float, float, float]:
         retriever = HybridRetriever(client, emb)
     elif cfg == "C":
         retriever = HybridRetriever(client, emb, kb_bm25=False)
+    elif cfg == "C-":
+        retriever = HybridRetriever(client, emb, kb_bm25=False, expand_related=False)
     else:  # D：kb 整体退出混合（传一个不存在的层名 ⇒ has_collection 判 False）
         retriever = HybridRetriever(client, emb, kb_name="__disabled__")
 
@@ -86,13 +88,15 @@ def main() -> int:
     names = {"A": ("纯向量(基线)", "kb+src", "—"),
              "B": ("四路 RRF(现状)", "kb+src", "kb+src"),
              "C": ("kb 关 BM25", "kb+src", "仅 src"),
+             "C-": ("kb 关 BM25·无扩展", "kb+src", "仅 src"),
              "D": ("kb 整体退出", "仅 src", "仅 src")}
     t0 = time.time()
-    for cfg in "ABCD":
+    for cfg in ["A", "B", "C", "C-", "D"]:
         d, f, m = evaluate(items, client, emb, cfg)
         n = names[cfg]
         print(f"| {n[0]} | {n[1]} | {n[2]} | {d:.1%} | {f:.1%} | {m:.3f} |")
     print(f"\n耗时 {time.time() - t0:.1f}s")
+    print("注：C = 现行默认（kb_bm25=False + 一跳扩展 on）；C- = 关扩展的对照组")
     return 0
 
 

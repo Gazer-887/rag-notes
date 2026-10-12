@@ -170,6 +170,8 @@ def main() -> int:
                     help="问句风格：full=《标题》讲的是什么（默认）；bare=光标题")
     ap.add_argument("--no-generate", action="store_true",
                     help="只测检索不调模型生成（秒出，判分照样给）")
+    ap.add_argument("--no-expand", action="store_true",
+                    help="关掉一跳图扩展（related 邻居不进场，A/B 对照用）")
     ap.add_argument("--save", action="store_true", help="结果落 notes/quiz-results/")
     args = ap.parse_args()
 
@@ -188,7 +190,7 @@ def main() -> int:
 
     client = chromadb.PersistentClient(path=str(PERSIST), settings=Settings(anonymized_telemetry=False))
     emb = OllamaEmbedder()
-    retriever = HybridRetriever(client, emb)
+    retriever = HybridRetriever(client, emb, expand_related=not args.no_expand)
     chat = None
     if not args.no_generate:
         from llm import OllamaChat

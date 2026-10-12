@@ -249,7 +249,7 @@ class HybridRetriever:
 
     def __init__(self, client, embedder, *, kb_name: str = "kb_entries",
                  source_name: str = "source_chunks", rrf_k: int = 60, pool: int = 20,
-                 kb_bm25: bool = False):
+                 kb_bm25: bool = False, expand_related: bool = True):
         self.client = client
         self.embedder = embedder
         self.kb_name = kb_name
@@ -261,7 +261,14 @@ class HybridRetriever:
         # 偏置让它们轻松挤占关键词路排名。关掉后 top-3 **96%**（比纯向量基线 +4pp）。
         # ⇒ 知识层只走向量，BM25 只服务原文层。
         self.kb_bm25 = kb_bm25
+        # 一跳图扩展：命中 kb 条目后，把其 related 邻居填进剩余位置。
+        # related 边由 `scripts/build_related.py` 用**向量近邻**算出（零幻觉），
+        # 不是 LLM 抽的（decisions/006：模型生成关联同题一致率 0%）。
+        # ⚠️ 邻居只填直接命中之后的位置，绝不挤占 —— 分层拼接的教训（006 §7.3）。
+        # 是否默认开，以黄金集 A/B 数据为准（diag_bm25.py 一并验）。
+        self.expand_related = expand_related
         self._cache: dict[tuple, tuple[BM25Index, dict[str, Hit]]] = {}
+        self._kb_lut: dict[str, Hit] | None = None
 
     def _bm25_for(self, name: str, where: dict | None) -> tuple[BM25Index, dict[str, Hit]]:
         """按 (层, where) 缓存 BM25 索引 + id→Hit 查找表。
@@ -278,6 +285,60 @@ class HybridRetriever:
                    for cid, doc, m in zip(got["ids"], got["documents"], got["metadatas"])}
             self._cache[key] = (idx, lut)
         return self._cache[key]
+
+    def _kb_lut_map(self) -> dict[str, Hit]:
+        """kb 层「条目文件名 → Hit」全量查找表（懒构建，一跳扩展专用）。
+
+        与 `_bm25_for` 的 lut 不同：那个只覆盖 where 过滤后的子集且服务于 BM25 路；
+        这个覆盖 kb 全量 —— related 邻居可能在过滤范围外，按文件名精确定位。
+        """
+        if self._kb_lut is None:
+            lut: dict[str, Hit] = {}
+            if has_collection(self.client, self.kb_name):
+                got = self.client.get_collection(self.kb_name).get(
+                    include=["documents", "metadatas"])
+                for cid, doc, m in zip(got["ids"], got["documents"], got["metadatas"]):
+                    h = Hit(chunk_id=cid, text=doc or "", meta=dict(m or {}), score=0.0)
+                    if h.source_file:
+                        lut[h.source_file] = h
+            self._kb_lut = lut
+        return self._kb_lut
+
+    def _expand_one_hop(self, direct: list[Hit], k: int) -> list[Hit]:
+        """一跳扩展：kb 直接命中的 related 邻居填进 k 之内的剩余位置。
+
+        三条纪律：
+        1. 只从**会展示的**直接命中（direct[:k]）出发 —— 不展示的条目不做无用扩展
+        2. 邻居只填直接命中之后，**绝不挤占**（分层拼接教训，decisions/006 §7.3）
+        3. 去重 + 指向不存在条目时跳过（related 数据可能与实际条目不同步）
+        """
+        out = direct[:k]
+        room = k - len(out)
+        if room <= 0:
+            return out
+        lut = self._kb_lut_map()
+        seen = {h.chunk_id for h in out}
+        for h in out:
+            if room <= 0:
+                break
+            if not h.is_kb:
+                continue                      # 原文块没有 related 边
+            for name in (h.meta.get("related") or "").split(","):
+                if room <= 0:
+                    break
+                name = name.strip()
+                if not name:
+                    continue
+                # related 值规范是「条目文件名（含 .md）」；容错裸名（自动补后缀再试），
+                # 防将来有人手写 frontmatter 时漏后缀 —— 真实数据由 build_related.py 生成，
+                # 一律带 .md
+                nb = lut.get(name) or lut.get(f"{name}.md")
+                if nb is None or nb.chunk_id in seen:
+                    continue
+                out.append(nb)
+                seen.add(nb.chunk_id)
+                room -= 1
+        return out
 
     def search(self, query: str, *, k: int = DEFAULT_K, where: dict | None = None) -> list[Hit]:
         rrf: dict[str, float] = {}
@@ -299,10 +360,10 @@ class HybridRetriever:
                 rrf[cid] = rrf.get(cid, 0.0) + 1.0 / (self.rrf_k + rank)
                 hits_by_id.setdefault(cid, lut[cid])
 
-        out: list[Hit] = []
-        for cid, s in sorted(rrf.items(), key=lambda x: -x[1]):
-            h = hits_by_id[cid]
-            out.append(Hit(chunk_id=cid, text=h.text, meta=h.meta, score=s))
-            if len(out) >= k:
-                break
-        return out
+        direct = [Hit(chunk_id=cid, text=hits_by_id[cid].text, meta=hits_by_id[cid].meta, score=s)
+                  for cid, s in sorted(rrf.items(), key=lambda x: -x[1])]
+        if not direct:
+            return []
+        if self.expand_related:
+            return self._expand_one_hop(direct, k)
+        return direct[:k]
