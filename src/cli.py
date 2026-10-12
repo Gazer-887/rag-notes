@@ -50,6 +50,8 @@ def main() -> int:
     ap.add_argument("--model", default=None, help="生成模型（默认取 llm.DEFAULT_MODEL）")
     ap.add_argument("--base-url", default="http://127.0.0.1:11434")
     ap.add_argument("--show-hits", action="store_true", help="打印检索到的原文块")
+    ap.add_argument("--no-bm25", action="store_true",
+                    help="关掉 BM25 混合检索，只走向量检索（A/B 对比用；默认开 BM25）")
     ap.add_argument("--project", default=None, help="只检索某个 source_project（默认全部）")
     ap.add_argument("--project-name", default=None,
                     help="可选：把项目名注入 prompt（默认不注入 —— 代码里不留私人痕迹）")
@@ -61,7 +63,7 @@ def main() -> int:
     from embed import OllamaEmbedder
     from llm import DEFAULT_MODEL, OllamaChat, ensure_service
     from qa import ask, format_answer
-    from retrieve import find_pinned, has_collection, search, search_fused
+    from retrieve import HybridRetriever, find_pinned, has_collection, search, search_fused
 
     if not args.question and not args.interactive:
         ap.error("给个问题，或用 -i 进交互模式")
@@ -87,6 +89,10 @@ def main() -> int:
     chat = OllamaChat(model=args.model or DEFAULT_MODEL, base_url=args.base_url)
     where = {"source_project": args.project} if args.project else None
 
+    # BM25 + 向量四路 RRF 融合（默认开）。索引在此构建一次，交互模式多轮复用；
+    # --no-bm25 退化为纯向量双层融合（黄金集 A/B 的对照组）。
+    retriever = HybridRetriever(client, embedder)
+
     # 常驻材料：术语词典里的「已被修订的内容」——实测放进文件里召不回来，
     # 必须无条件排在材料最前，否则答案会引用已作废的选型（见 retrieve.find_pinned）
     pinned = find_pinned(col, "已被修订", where={"source_project": "terms"})
@@ -96,13 +102,19 @@ def main() -> int:
     def do(question: str) -> None:
         # ⚠️ 双层用**融合排序**而非分层拼接（实测拼接会让 top-3 从 96% 掉到 64%，
         #    见 `retrieve.search_fused` 的说明）。未建知识层时自然退化为单层。
-        hits = (search_fused(client, embedder, question, k=args.k, where=where)
-                if kb_ready else search(col, embedder, question, k=args.k, where=where))
+        # BM25 与向量同为 RRF 排名融合（BM25 分与相似度量纲不同，不能分数相加）。
+        if args.no_bm25:
+            hits = (search_fused(client, embedder, question, k=args.k, where=where)
+                    if kb_ready else search(col, embedder, question, k=args.k, where=where))
+            unit = "相似"
+        else:
+            hits = retriever.search(question, k=args.k, where=where)
+            unit = "融合"
         if args.show_hits and hits:
             print(f"— 检索到 {len(hits)} 块 —")
             for i, h in enumerate(hits, 1):
                 tag = "知识层" if h.is_kb else "原文层"
-                print(f"[{i}]（{tag}）{h.label()}  (相似 {h.score:.3f})")
+                print(f"[{i}]（{tag}）{h.label()}  ({unit} {h.score:.3f})")
                 print(f"    {h.text.strip()[:120].replace(chr(10), ' ')}…")
             print()
         print(format_answer(ask(question, hits, chat, pinned=pinned,

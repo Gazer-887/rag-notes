@@ -35,6 +35,8 @@ from pathlib import Path
 
 import chromadb
 
+from bm25 import BM25Index
+
 _DATE_HEAD = re.compile(r"^\d{4}-\d{2}-\d{2}")
 DEFAULT_K = 5
 
@@ -214,3 +216,93 @@ def search_two_layer(
 
     src = client.get_collection("source_chunks")
     return kb_hits, search(src, embedder, query, k=k_source, where=where)
+
+
+# ---------------------------------------------------------------- 混合检索（BM25 + 向量）
+
+class HybridRetriever:
+    """**BM25 + 向量**混合检索：四路 RRF 融合，同一排序空间竞争。
+
+    ## 为什么是 RRF 而不是分数相加
+
+    BM25 分（0~几十）与向量相似度（0~1）**量纲不同**。直接加权相加等于让
+    某一方凭数值大小碾压另一方 —— 这与 `decisions/006` §7.3 记的「分层拼接」
+    是同一条纪律的翻版：**拼接（无论分层还是分路）都是负优化，只有排名融合是正解**。
+    RRF 只用排名，天然无量纲：`score = Σ 1/(rrf_k + rank)`，多路命中的候选累加。
+
+    ## 四路
+
+    | 路 | 来源 |
+    |---|---|
+    | 知识层向量 / 知识层 BM25 | `kb_entries`（未建时自动少两路，graceful 降级） |
+    | 原文层向量 / 原文层 BM25 | `source_chunks` |
+
+    ## 索引缓存
+
+    BM25 索引首次查询时构建并缓存（key = 层名 + where 过滤条件），交互模式多轮复用。
+    ⚠️ 缓存不过夜 —— 增量入库后应新建 retriever（或换 key），否则新块不在 BM25 索引里。
+
+    用法：
+        r = HybridRetriever(client, embedder)
+        hits = r.search("CSP 是什么", k=5)
+    """
+
+    def __init__(self, client, embedder, *, kb_name: str = "kb_entries",
+                 source_name: str = "source_chunks", rrf_k: int = 60, pool: int = 20,
+                 kb_bm25: bool = False):
+        self.client = client
+        self.embedder = embedder
+        self.kb_name = kb_name
+        self.source_name = source_name
+        self.rrf_k = rrf_k          # RRF 平滑常数，60 是原论文与工业界默认值
+        self.pool = pool            # 每路取前多少名进融合锅（大于最终 k，给交叉留机会）
+        # ⚠️ 2026-10-13 实测（scripts/diag_bm25.py）：kb 开 BM25 是**负增量**
+        # （top-3 92%→84%）—— kb 条目是 verbatim **一句话短文档**，BM25 的短文档
+        # 偏置让它们轻松挤占关键词路排名。关掉后 top-3 **96%**（比纯向量基线 +4pp）。
+        # ⇒ 知识层只走向量，BM25 只服务原文层。
+        self.kb_bm25 = kb_bm25
+        self._cache: dict[tuple, tuple[BM25Index, dict[str, Hit]]] = {}
+
+    def _bm25_for(self, name: str, where: dict | None) -> tuple[BM25Index, dict[str, Hit]]:
+        """按 (层, where) 缓存 BM25 索引 + id→Hit 查找表。
+
+        BM25 索引与向量检索**用同一个 where 过滤**（`collection.get` 原生支持），
+        保证两路口径一致 —— 不过滤会让 BM25 把别的项目的块也排上来。
+        """
+        key = (name, tuple(sorted((where or {}).items())))
+        if key not in self._cache:
+            got = self.client.get_collection(name).get(
+                where=where or None, include=["documents", "metadatas"])
+            idx = BM25Index().build(got["ids"], got["documents"])
+            lut = {cid: Hit(chunk_id=cid, text=doc or "", meta=dict(m or {}), score=0.0)
+                   for cid, doc, m in zip(got["ids"], got["documents"], got["metadatas"])}
+            self._cache[key] = (idx, lut)
+        return self._cache[key]
+
+    def search(self, query: str, *, k: int = DEFAULT_K, where: dict | None = None) -> list[Hit]:
+        rrf: dict[str, float] = {}
+        hits_by_id: dict[str, Hit] = {}
+
+        layers = ([self.kb_name] if has_collection(self.client, self.kb_name) else []) + [self.source_name]
+        for name in layers:
+            col = self.client.get_collection(name)
+            # 向量路（query 侧走 embed_query，拼 instruction 前缀 —— 见 search() 的警告）
+            for rank, h in enumerate(search(col, self.embedder, query, k=self.pool, where=where), 1):
+                rrf[h.chunk_id] = rrf.get(h.chunk_id, 0.0) + 1.0 / (self.rrf_k + rank)
+                hits_by_id[h.chunk_id] = h
+            # BM25 路（`kb_bm25=False` 时知识层不开此路 —— kb 条目是一句话短文档，
+            # BM25 的短文档偏置会让它们轻松挤占排名，见 scripts/diag_bm25.py 的诊断）
+            if name == self.kb_name and not self.kb_bm25:
+                continue
+            idx, lut = self._bm25_for(name, where)
+            for rank, (cid, _s) in enumerate(idx.search(query, self.pool), 1):
+                rrf[cid] = rrf.get(cid, 0.0) + 1.0 / (self.rrf_k + rank)
+                hits_by_id.setdefault(cid, lut[cid])
+
+        out: list[Hit] = []
+        for cid, s in sorted(rrf.items(), key=lambda x: -x[1]):
+            h = hits_by_id[cid]
+            out.append(Hit(chunk_id=cid, text=h.text, meta=h.meta, score=s))
+            if len(out) >= k:
+                break
+        return out

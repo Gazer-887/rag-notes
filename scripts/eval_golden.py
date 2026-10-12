@@ -20,9 +20,16 @@
 并把「文件命中但篇章没中」的题单独列出来 —— 那批是标注需要修，不是检索需要修。
 
 用法：
-    python scripts/eval_golden.py                      # 默认 top-k = 1/3/5 都报
+    python scripts/eval_golden.py                      # 默认 BM25+向量混合，并给出纯向量对照
+    python scripts/eval_golden.py --no-bm25            # 只跑纯向量（BM25 A/B 的对照组）
     python scripts/eval_golden.py --k 5                # 检索时多取点再算不同 k
     python scripts/eval_golden.py --with-generation    # 连生成一起跑（慢，且要模型）
+
+## BM25 A/B 口径（2026-10-13 加）
+
+混合 = 四路 RRF（kb向量/kb BM25/src向量/src BM25，见 `retrieve.HybridRetriever`）。
+对照组 = **最强纯向量基线**（双层融合 `search_fused`，知识层在时自动带上）——
+拿「纯原文层」当对照组是不公平的，混合方有四路、对照组只有一路。
 """
 from __future__ import annotations
 
@@ -123,17 +130,17 @@ def main() -> int:
     ap.add_argument("--k", type=int, default=5, help="检索 top-k（默认 5）")
     ap.add_argument("--golden", default=str(GOLDEN))
     ap.add_argument("--with-generation", action="store_true", help="同时调模型生成答案（慢）")
-    ap.add_argument("--kb", action="store_true",
-                    help="跑双层检索并**同时给出与纯原文层的对比**（量化知识层增量）")
-    ap.add_argument("--fused", action="store_true",
-                    help="双层用**融合排序**（默认分层拼接 —— 实测拼接是负增量，见 retrieve.search_fused）")
+    ap.add_argument("--kb", action="store_true", help="（已默认含知识层）保留此参数仅为兼容")
+    ap.add_argument("--fused", action="store_true", help="（已是默认行为）保留此参数仅为兼容")
+    ap.add_argument("--no-bm25", action="store_true",
+                    help="关掉 BM25 混合检索，只跑纯向量双层融合（A/B 对照组）")
     args = ap.parse_args()
 
     sys.path.insert(0, str(ROOT / "src"))
     import chromadb
     from chromadb.config import Settings
     from embed import OllamaEmbedder
-    from retrieve import search, search_fused
+    from retrieve import HybridRetriever, search, search_fused
 
     items = parse_golden(Path(args.golden))
     if not items:
@@ -145,27 +152,26 @@ def main() -> int:
     has_kb = any(c.name == "kb_entries" for c in client.list_collections())
     kb_col = client.get_collection("kb_entries") if has_kb else None
 
-    use_kb = args.kb and kb_col is not None
+    use_bm25 = not args.no_bm25
     print(f"黄金集 {len(items)} 题（{Path(args.golden).name}）· top-k = {args.k}"
-          + ("· **双层**（融合排序）" if (use_kb and args.fused)
-             else "· 双层（分层拼接 · 已实测为负增量，仅供对照）" if use_kb
-             else "· 纯原文层"))
+          + (" · **BM25 + 向量四路 RRF**" if use_bm25 else " · 纯向量双层融合（对照组）"))
     print(f"原文层 {col.count()} 块"
-          + (f" · 知识层 {kb_col.count()} 条" if use_kb else ""))
+          + (f" · 知识层 {kb_col.count()} 条" if kb_col is not None else ""))
     print()
 
     emb = OllamaEmbedder()
+    retriever = HybridRetriever(client, emb) if use_bm25 else None
 
-    def run(with_kb: bool) -> list[dict]:
+    def run(with_bm25: bool) -> list[dict]:
         results = []
         for it in items:
-            if with_kb and args.fused:
+            # A/B 公平性：对照组 = 最强纯向量基线（kb 在时用双层融合），不是纯原文层
+            if with_bm25:
+                hits = retriever.search(it["question"], k=args.k)
+            elif kb_col is not None:
                 hits = search_fused(client, emb, it["question"], k=args.k)
             else:
-                hits = []
-                if with_kb:
-                    hits += search(kb_col, emb, it["question"], k=3)
-                hits += search(col, emb, it["question"], k=args.k)
+                hits = search(col, emb, it["question"], k=args.k)
             rank_doc = rank_frag = None
             kb_used = 0
             for i, h in enumerate(hits, 1):
@@ -190,8 +196,8 @@ def main() -> int:
         return results
 
     t0 = time.time()
-    results = run(use_kb)
-    base_results = run(False) if use_kb else None
+    results = run(use_bm25)
+    base_results = run(False) if use_bm25 else None
     dt = time.time() - t0
 
     # ── 统计 ────────────────────────────────────────────────
@@ -245,28 +251,27 @@ def main() -> int:
         def mrr(res, key):
             return sum(1 / r[key] for r in res if r[key]) / len(res)
 
-        print("## 知识层到底带来多少增量（唯一硬证据）")
+        print("## BM25 混合检索到底带来多少增量（唯一硬证据）")
         print()
         print("| 配置 | 文件级 top-1 | top-3 | 篇章级 top-1 | top-3 | MRR(文件) |")
         print("|---|---:|---:|---:|---:|---:|")
-        for name, res in (("纯原文层", base_results), ("双层(知识层 3 + 原文层)", results)):
+        for name, res in (("纯向量双层融合（对照）", base_results),
+                          ("BM25+向量四路 RRF", results)):
             print(f"| {name} | {rate(res,'rank_doc',1):.1%} | {rate(res,'rank_doc',3):.1%} | "
                   f"{rate(res,'rank_frag',1):.1%} | {rate(res,'rank_frag',3):.1%} | "
                   f"{mrr(res,'rank_doc'):.3f} |")
         print()
-        kb_in_top3 = sum(1 for r in results
-                         if any(h["kb"] for h in r["top_hits"][:3 + args.k]))
-        print(f"- 知识层条目进入结果集的题数：**{kb_in_top3}/{len(results)}**")
         gained = [r["no"] for r, b in zip(results, base_results)
                   if (r["rank_doc"] or 99) < (b["rank_doc"] or 99)]
         lost = [r["no"] for r, b in zip(results, base_results)
                 if (b["rank_doc"] or 99) < (r["rank_doc"] or 99)]
-        print(f"- 双层让命中**变好**的题：{gained or '（无）'}")
-        print(f"- 双层让命中**变差**的题：{lost or '（无）'}")
+        print(f"- 混合让命中**变好**的题：{gained or '（无）'}")
+        print(f"- 混合让命中**变差**的题：{lost or '（无）'}")
         print()
 
     out = ROOT / "PLAN" / "黄金集评测结果.json"
-    out.write_text(json.dumps({"k": args.k, "n": len(results), "results": results},
+    out.write_text(json.dumps({"k": args.k, "n": len(results),
+                               "bm25": use_bm25, "results": results},
                               ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"逐题明细（含 top-5 命中路径与相似度）已写出 {out.relative_to(ROOT)}")
 
