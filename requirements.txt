@@ -4,3 +4,6 @@ openai>=1.40.0
 
 # 测试
 pytest>=8.0.0
+
+# 可选:把知识库挂给 AI 客户端(MCP 服务,见 docs/使用文档.md 第十节)
+# pip install mcp
