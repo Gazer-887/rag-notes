@@ -52,6 +52,8 @@ def main() -> int:
     ap.add_argument("--show-hits", action="store_true", help="打印检索到的原文块")
     ap.add_argument("--no-bm25", action="store_true",
                     help="关掉 BM25 混合检索，只走向量检索（A/B 对比用；默认开 BM25）")
+    ap.add_argument("--no-expand-neighbors", action="store_true",
+                    help="关掉同文件相邻块扩展（默认开 —— 归因型 A/B：3 更完整 / 其余持平 / 0 变差）")
     ap.add_argument("--project", default=None, help="只检索某个 source_project（默认全部）")
     ap.add_argument("--project-name", default=None,
                     help="可选：把项目名注入 prompt（默认不注入 —— 代码里不留私人痕迹）")
@@ -91,7 +93,10 @@ def main() -> int:
 
     # BM25 + 向量四路 RRF 融合（默认开）。索引在此构建一次，交互模式多轮复用；
     # --no-bm25 退化为纯向量双层融合（黄金集 A/B 的对照组）。
-    retriever = HybridRetriever(client, embedder)
+    # 邻块扩展：**问答环节默认开**（2026-10-13 归因 A/B：3 更完整 / 其余持平 / 0 变差，
+    # 材料 +77% 成本可控，learnings/005）。类默认仍为关 —— 评测脚本的判分序列宁可零扰动。
+    retriever = HybridRetriever(client, embedder,
+                                expand_neighbors=not args.no_expand_neighbors)
 
     # 常驻材料：术语词典里的「已被修订的内容」——实测放进文件里召不回来，
     # 必须无条件排在材料最前，否则答案会引用已作废的选型（见 retrieve.find_pinned）
@@ -111,8 +116,15 @@ def main() -> int:
             hits = retriever.search(question, k=args.k, where=where)
             unit = "融合"
         if args.show_hits and hits:
-            print(f"— 检索到 {len(hits)} 块 —")
-            for i, h in enumerate(hits, 1):
+            n_main = sum(1 for h in hits if not h.meta.get("ctx_of"))
+            extra = f"（+{len(hits) - n_main} 上下文块）" if len(hits) > n_main else ""
+            print(f"— 检索到 {n_main} 块{extra} —")
+            i = 0
+            for h in hits:
+                if h.meta.get("ctx_of"):
+                    print(f"  —（同章节上下文）{h.text.strip()[:80].replace(chr(10), ' ')}…")
+                    continue
+                i += 1
                 tag = "知识层" if h.is_kb else "原文层"
                 print(f"[{i}]（{tag}）{h.label()}  ({unit} {h.score:.3f})")
                 print(f"    {h.text.strip()[:120].replace(chr(10), ' ')}…")

@@ -43,6 +43,15 @@ SYSTEM_PROMPT = """你是私人笔记的问答助手。严格遵守这几条：
    并明确写出「原写法 X 已修订为 Y」。若正文与修订表冲突，**不要沉默地用旧说法**。
    实测：不加这条规则时，模型会无视置顶的修订表，继续引用正文里的过时写法。"""
 
+# 「章节内邻块扩展」（retrieve.HybridRetriever.expand_neighbors）开启时，
+# 材料里会出现「（同章节上下文）」段落 —— 它们是某条命中材料的邻近段落，
+# **不编号**（不是证据，是上下文）。此规则只在这种段落真出现时才注入，
+# 默认路径的 prompt 一字不变。
+CTX_LABEL = "（同章节上下文，供参考）"
+CTX_RULE = """
+9. 材料里标着「（同章节上下文，供参考）」的段落是某条命中材料的**邻近段落**，
+   用于补足上下文。引用这类内容时，编号用**它前面最近的那条**带编号材料。"""
+
 # ⚠️ 项目名**不写死在 prompt 里**（AGENTS.md 入库边界：代码不得含私人痕迹）。
 # 默认靠第 6 条的泛化措辞 + 材料自身提供的信息（立项类笔记里通常写明了项目名与定位）
 # 就够了；确需强调时由调用方注入（`cli.py --project-name`）。
@@ -69,21 +78,30 @@ class Answer:
         return sorted({int(m) for m in re.findall(r"\[(\d{1,2})\]", self.text)})
 
 
-def build_system(project_name: str | None = None) -> str:
-    """生成 system prompt。`project_name` 为空则不注入项目名（见上方常量区的说明）。"""
+def build_system(project_name: str | None = None, has_ctx: bool = False) -> str:
+    """生成 system prompt。`project_name` 为空则不注入项目名（见上方常量区的说明）；
+    `has_ctx` 只在材料里真出现「同章节上下文」段落时为真（见 CTX_RULE 的说明）。"""
     hint = PROJECT_HINT.format(name=project_name) if project_name else ""
-    return SYSTEM_PROMPT.format(project_hint=hint)
+    prompt = SYSTEM_PROMPT.format(project_hint=hint)
+    return prompt + CTX_RULE if has_ctx else prompt
 
 
 def build_context(hits: list[Hit]) -> str:
     """把命中拼成带编号的材料清单。编号从 1 开始。
 
-    ⚠️ 编号必须**严格等于展示顺序** —— 出处明细按编号回查（`format_answer`），
+    ⚠️ 编号必须**严格等于主块的展示顺序** —— 出处明细按编号回查（`format_answer`），
     顺序错位会让答案指向错误的原文。
+    「（同章节上下文）」邻块（`ctx_of` 标记）**不编号** —— 它们是上下文不是证据，
+    出处在 `format_answer` 里同样跳过。
     """
     blocks = []
-    for i, h in enumerate(hits, 1):
-        blocks.append(f"[{i}] 来源：{h.label()}\n{h.text.strip()}")
+    n = 0
+    for h in hits:
+        if h.meta.get("ctx_of"):
+            blocks.append(f"{CTX_LABEL}\n{h.text.strip()}")
+            continue
+        n += 1
+        blocks.append(f"[{n}] 来源：{h.label()}\n{h.text.strip()}")
     return "\n\n".join(blocks)
 
 
@@ -104,19 +122,24 @@ def ask(question: str, hits: list[Hit], chat, pinned: list[Hit] | None = None,
             question=question,
             text="检索没找到相关材料。可以换个说法，或先确认语料已入库（`python src/index.py <语料目录> data/chroma`）。",
         )
+    has_ctx = any(h.meta.get("ctx_of") for h in ordered)
     user = f"{CONTEXT_HEADER}\n{build_context(ordered)}\n{QUESTION_TAIL.format(q=question)}"
-    return Answer(question=question, text=chat.chat(build_system(project_name), user).strip(),
+    return Answer(question=question, text=chat.chat(build_system(project_name, has_ctx), user).strip(),
                   hits=ordered)
 
 
 def format_answer(ans: Answer) -> str:
-    """答案 + 出处清单（只用答案里真出现过的编号）。"""
+    """答案 + 出处清单（只用答案里真出现过的编号；上下文邻块不编号、不列出）。"""
     used = set(ans.cited_indices())
     lines = [ans.text.strip(), ""]
     lines.append("出处：" if used else "出处：（答案里没有标编号，视为无出处，需人工核对）")
-    for i, h in enumerate(ans.hits, 1):
-        if used and i not in used:
+    num = 0
+    for h in ans.hits:
+        if h.meta.get("ctx_of"):
+            continue
+        num += 1
+        if used and num not in used:
             continue
         kind = "知识层" if h.is_kb else "原文层"
-        lines.append(f"  [{i}]（{kind}）{h.cite()}")
+        lines.append(f"  [{num}]（{kind}）{h.cite()}")
     return "\n".join(lines)

@@ -249,7 +249,8 @@ class HybridRetriever:
 
     def __init__(self, client, embedder, *, kb_name: str = "kb_entries",
                  source_name: str = "source_chunks", rrf_k: int = 60, pool: int = 20,
-                 kb_bm25: bool = False, expand_related: bool = True):
+                 kb_bm25: bool = False, expand_related: bool = True,
+                 expand_neighbors: bool = False, neighbor_window: int = 1):
         self.client = client
         self.embedder = embedder
         self.kb_name = kb_name
@@ -267,8 +268,15 @@ class HybridRetriever:
         # ⚠️ 邻居只填直接命中之后的位置，绝不挤占 —— 分层拼接的教训（006 §7.3）。
         # 是否默认开，以黄金集 A/B 数据为准（diag_bm25.py 一并验）。
         self.expand_related = expand_related
+        # 章节内邻块扩展（PageIndex 雷达的轻量变体，decisions/004）：
+        # 原文命中块之后附上同文件 ±window 的相邻块，供生成端了解上下文。
+        # ⚠️ 邻块**不参与排序、不编号、不进判分序列** —— 只影响生成端材料。
+        # 默认关（实验态）；是否开、是否默认开，以 diag_neighbors.py 的 A/B 数据为准。
+        self.expand_neighbors = expand_neighbors
+        self.neighbor_window = neighbor_window
         self._cache: dict[tuple, tuple[BM25Index, dict[str, Hit]]] = {}
         self._kb_lut: dict[str, Hit] | None = None
+        self._src_lut_by_file: dict[str, dict[int, Hit]] | None = None
 
     def _bm25_for(self, name: str, where: dict | None) -> tuple[BM25Index, dict[str, Hit]]:
         """按 (层, where) 缓存 BM25 索引 + id→Hit 查找表。
@@ -340,6 +348,69 @@ class HybridRetriever:
                 room -= 1
         return out
 
+    # ------------------------------------------------------------ 章节内邻块扩展
+
+    def _src_block_lut(self) -> dict[str, dict[int, Hit]]:
+        """原文层「文件 → {chunk_index: Hit}」全量查找表（懒构建，邻块扩展专用）。
+
+        数据形态（2026-10-13 实测）：`chunk_index` 是**文件内 0 起连续整数**
+        （每个文件独立编号），所以 ±window 的数值法查邻居是安全的。
+        """
+        if self._src_lut_by_file is None:
+            lut: dict[str, dict[int, Hit]] = {}
+            got = self.client.get_collection(self.source_name).get(
+                include=["documents", "metadatas"])
+            for cid, doc, m in zip(got["ids"], got["documents"], got["metadatas"]):
+                meta = dict(m or {})
+                ci = meta.get("chunk_index")
+                if ci is None:
+                    continue
+                lut.setdefault(meta.get("source_file") or "", {})[int(ci)] = Hit(
+                    chunk_id=cid, text=doc or "", meta=meta, score=0.0)
+            self._src_lut_by_file = lut
+        return self._src_lut_by_file
+
+    def _neighbors_of(self, hit: Hit) -> list[Hit]:
+        """`hit` 同文件 ±window 的相邻块（带 `ctx_of` 标记）。
+
+        - 用 `source_file` 查原文全量表：kb 条目的 source_file 是**条目名**，
+          查不到即天然跳过（kb 条目暂不做邻块扩展 —— 它没有原文内的位置编号）
+        - 不设跨节护栏（跨 H3/H1 也取）：日记按序叙事，相邻即上下文；
+          先跑数据，噪音大再收紧
+        """
+        lut = self._src_block_lut().get(hit.source_file)
+        ci = hit.meta.get("chunk_index")
+        if not lut or ci is None:
+            return []
+        out: list[Hit] = []
+        for d in range(1, self.neighbor_window + 1):
+            for step in (-d, d):
+                nb = lut.get(int(ci) + step)
+                if nb is None:
+                    continue
+                out.append(Hit(chunk_id=nb.chunk_id, text=nb.text,
+                               meta={**nb.meta, "ctx_of": hit.chunk_id}, score=0.0))
+        return out
+
+    def _expand_neighbors(self, hits: list[Hit]) -> list[Hit]:
+        """章节内邻块扩展：每个主块之后附上其邻块（一跳，不递归）。
+
+        三条纪律（与图扩展同源）：
+        1. 邻块**只出现在主块之后**，绝不挤占主块序列 —— 判分/编号只看主块
+        2. 全局去重：已是主块、或已被别的块带进来的邻块，只出现一次
+        3. 邻块带 `ctx_of` 标记 —— qa 层据此不编号、出处明细不列它
+        """
+        out: list[Hit] = []
+        seen = {h.chunk_id for h in hits}
+        for h in hits:
+            out.append(h)
+            for nb in self._neighbors_of(h):
+                if nb.chunk_id in seen:
+                    continue
+                seen.add(nb.chunk_id)
+                out.append(nb)
+        return out
+
     def search(self, query: str, *, k: int = DEFAULT_K, where: dict | None = None) -> list[Hit]:
         rrf: dict[str, float] = {}
         hits_by_id: dict[str, Hit] = {}
@@ -364,6 +435,7 @@ class HybridRetriever:
                   for cid, s in sorted(rrf.items(), key=lambda x: -x[1])]
         if not direct:
             return []
-        if self.expand_related:
-            return self._expand_one_hop(direct, k)
-        return direct[:k]
+        final = self._expand_one_hop(direct, k) if self.expand_related else direct[:k]
+        if self.expand_neighbors:
+            final = self._expand_neighbors(final)
+        return final
