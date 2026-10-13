@@ -27,7 +27,7 @@ HEADER = """---
 source_project: terms
 doc_type: glossary
 domain: notes
-date: 2026-09-30
+date: 2026-10-13
 ---
 
 # 术语词典（入库副本）
@@ -38,7 +38,10 @@ date: 2026-09-30
 
 ## ⛔ 已被修订的内容（检索命中本词典时以本表为准）
 
-| 词典正文里写的 | 现行事实 | 依据 |
+> 2026-10-13 更新：词典正文的选型名已同步为现行事实（`qwen3-embedding:0.6b` /
+> `qwen3.5:4b`），下表保留历史留痕备查（旧版正文里的写法已不再出现）。
+
+| 词典历史版本里写的 | 现行事实 | 依据 |
 |---|---|---|
 | `bge-m3` 负责检索 | **`qwen3-embedding:0.6b`**；且「bge-m3 决定不拉」 | `NOTEBOOK/decisions/002` §四 |
 | `MiniCPM5-2B` 负责生成 | **`qwen3.5:4b`**（MiniCPM5 无视觉、已落选留本地） | `decisions/002` §四·二 |
