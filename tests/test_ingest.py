@@ -191,3 +191,18 @@ def test_load_corpus_passes_metadata_through(tmp_path):
     _write(tmp_path, "x.md", "# 篇章\n\n" + "内容。" * 30)
     chunks = load_corpus(tmp_path, source_project="proj")
     assert chunks and all(c.meta["source_project"] == "proj" for c in chunks)
+
+
+def test_load_corpus_skips_directory_named_like_markdown(tmp_path):
+    """真实语料里出现过 `lat.md/` 这种目录；glob("**/*.md") 会把它当文件返回。
+
+    读目录会抛 PermissionError，整批入库失败 —— 必须只收 is_file() 的条目。
+    """
+    _write(tmp_path, "real.md", "# 篇章\n\n" + "内容。" * 30)
+    (tmp_path / "lat.md").mkdir()
+    (tmp_path / "lat.md" / "inner.md").write_text("# 内层\n\n" + "内层内容。" * 30, encoding="utf-8")
+    chunks = load_corpus(tmp_path)
+    sources = {c.source for c in chunks}
+    assert "real.md" in sources
+    assert "lat.md/inner.md" in sources
+    assert all(not s.endswith("lat.md") for s in sources)

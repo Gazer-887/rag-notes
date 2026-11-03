@@ -118,3 +118,12 @@ def test_ollama_embedder_batches(tmp_path):
     emb._client = fake
     emb.embed_documents([f"文本{i}" for i in range(7)])
     assert [len(c) for c in fake.calls] == [3, 3, 1]                            # 分批正确
+
+
+def test_upsert_dedupes_same_id_within_batch(tmp_path):
+    """同批出现相同 chunk_id 时不能原样传给 Chroma —— 它会抛 DuplicateIDError。"""
+    chunks = _chunks(tmp_path)
+    col = open_collection(tmp_path / "chroma")
+    n = upsert_chunks(col, [chunks[0], chunks[0]], FakeEmbedder())
+    assert n == 1
+    assert col.count() == 1

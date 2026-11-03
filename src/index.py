@@ -55,9 +55,21 @@ def index_text(chunk) -> str:
 
 
 def upsert_chunks(collection, chunks: Sequence, embedder: Embedder, *, batch_size: int = 64) -> int:
-    """把 chunks 写入 collection（幂等，按 `chunk_id` upsert）。返回写入条数。"""
+    """把 chunks 写入 collection（幂等，按 `chunk_id` upsert）。返回写入条数。
+
+    ⚠️ 同一批内必须先按 `chunk_id` 去重：chunk_id 是内容哈希，长文里重复出现的
+    同名小节 / 重复段落会生成相同 id，而 Chroma 的 upsert 拒绝批内重复 id
+    （真实语料首次导入时 4 个重复 id 直接让整批失败）。
+    """
     total = 0
-    items = list(chunks)
+    items = []
+    seen: set[str] = set()
+    for c in chunks:
+        cid = c.chunk_id
+        if cid in seen:
+            continue
+        seen.add(cid)
+        items.append(c)
     for i in range(0, len(items), batch_size):
         part = items[i : i + batch_size]
         collection.upsert(
@@ -107,7 +119,14 @@ def upsert_incremental(collection, chunks: Sequence, embedder: Embedder, *,
     ⚠️ 返回值里的 `unchanged` 是本方法的主要价值：**它是「增量」这一点的证据**。
     """
     known = existing_ids(collection)
-    todo = [c for c in chunks if c.chunk_id not in known]
+    todo = []
+    seen: set[str] = set()
+    for c in chunks:
+        cid = c.chunk_id
+        if cid in known or cid in seen:
+            continue
+        seen.add(cid)
+        todo.append(c)
     skipped = len(chunks) - len(todo)
     written = upsert_chunks(collection, todo, embedder, batch_size=batch_size) if todo else 0
     return {"total": len(chunks), "written": written, "unchanged": skipped,
@@ -141,6 +160,7 @@ if __name__ == "__main__":  # 手工冒烟 / 入库
                     help="语料目录 **或单个 .md 文件**（默认指向示例语料，绝不指向真笔记）")
     ap.add_argument("persist", nargs="?", default="data/chroma", help="Chroma 持久化目录")
     ap.add_argument("--project", default="example", help="source_project 取值")
+    ap.add_argument("--doc-type", default="diary", help="doc_type 取值（diary/notebook/plan/doc）")
     ap.add_argument("--collection", default=DEFAULT_COLLECTION)
     ap.add_argument("--incremental", action="store_true",
                     help="增量入库：只对库里没有的块算 embedding（新增笔记时用）")
@@ -150,7 +170,7 @@ if __name__ == "__main__":  # 手工冒烟 / 入库
     args = ap.parse_args()
 
     corpus = Path(args.corpus)
-    chunks = load_corpus(corpus, source_project=args.project)
+    chunks = load_corpus(corpus, source_project=args.project, doc_type=args.doc_type)
     # ⚠️ **空文件不能让整批失败**（实测：`load_corpus` 对空文件返回 0 块，
     # 而笔记目录里混进一个空文件是常事 —— 空的编辑器草稿 / 误建的占位）。
     # 所以只有「全部切不出块」才算错误；部分为空时跳过并报数。

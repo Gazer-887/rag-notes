@@ -372,5 +372,9 @@ def load_corpus(root: str | Path, pattern: str = "**/*.md", **kwargs) -> list[Ch
         return chunk_markdown(root, source=root.name, **kwargs)
     chunks: list[Chunk] = []
     for file in sorted(root.glob(pattern)):
+        # ⚠️ glob("**/*.md") 也会匹配**目录名**以 .md 结尾的条目
+        # （真实语料出现过 `lat.md/` 这种目录），读目录会抛 PermissionError。
+        if not file.is_file():
+            continue
         chunks.extend(chunk_markdown(file, source=file.relative_to(root).as_posix(), **kwargs))
     return chunks

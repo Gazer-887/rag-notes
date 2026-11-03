@@ -24,6 +24,9 @@ DIARY/
 .workbuddy/
 .workbuddy-ai/
 
+# ZCode 载体工作目录(本地会话配置,不入库)
+.zcode/
+
 # 真笔记(门牌号定案:记在项目内;纯本地、不入 git、不进任何交付物)
 notes/
 

@@ -132,6 +132,7 @@ def main() -> int:
     ap.add_argument("--with-generation", action="store_true", help="同时调模型生成答案（慢）")
     ap.add_argument("--kb", action="store_true", help="（已默认含知识层）保留此参数仅为兼容")
     ap.add_argument("--fused", action="store_true", help="（已是默认行为）保留此参数仅为兼容")
+    ap.add_argument("--project", default=None, help="只评某个 source_project（默认全库）")
     ap.add_argument("--no-bm25", action="store_true",
                     help="关掉 BM25 混合检索，只跑纯向量双层融合（A/B 对照组）")
     args = ap.parse_args()
@@ -161,17 +162,18 @@ def main() -> int:
 
     emb = OllamaEmbedder()
     retriever = HybridRetriever(client, emb) if use_bm25 else None
+    where = {"source_project": args.project} if args.project else None
 
     def run(with_bm25: bool) -> list[dict]:
         results = []
         for it in items:
             # A/B 公平性：对照组 = 最强纯向量基线（kb 在时用双层融合），不是纯原文层
             if with_bm25:
-                hits = retriever.search(it["question"], k=args.k)
+                hits = retriever.search(it["question"], k=args.k, where=where)
             elif kb_col is not None:
-                hits = search_fused(client, emb, it["question"], k=args.k)
+                hits = search_fused(client, emb, it["question"], k=args.k, where=where)
             else:
-                hits = search(col, emb, it["question"], k=args.k)
+                hits = search(col, emb, it["question"], k=args.k, where=where)
             rank_doc = rank_frag = None
             kb_used = 0
             for i, h in enumerate(hits, 1):
