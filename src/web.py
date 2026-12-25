@@ -1,10 +1,8 @@
-"""问渠图形前台 —— 平板二次元漫画风，标准库零新依赖。
+"""问渠图形前台：本地单页问答界面（标准库实现，零新增依赖）。
 
 用法：
-    python src/web.py                 # 打开 http://127.0.0.1:8765
+    python src/web.py
     python src/web.py --port 9000 --persist data/chroma-example
-
-后端复用 cli.py 同一套：Chroma 双层库 + Ollama 嵌入/生成 + BM25 混合检索。
 """
 from __future__ import annotations
 
@@ -56,7 +54,7 @@ def init_backend(persist: str, model: str | None, base_url: str,
             retriever=HybridRetriever(client, embedder, expand_neighbors=True),
             pinned=find_pinned(col, "已被修订"),
         )
-    except BaseException as e:  # ensure_service 会 SystemExit；页面要能打开并说明原因
+    except BaseException as e:
         if isinstance(e, KeyboardInterrupt):
             raise
         STATE.update(ready=False, error=f"{type(e).__name__}: {e}（Ollama 没起先运行 ollama serve）")
@@ -82,124 +80,120 @@ def do_ask(question: str, k: int = 5, project: str | None = None) -> dict:
 
 
 PAGE = r"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>问渠 · 翻自己的笔记</title>
+<title>问渠 · 本地知识库问答</title>
 <style>
+:root{--bg:#f5f6f8;--card:#fff;--text:#1c1f24;--muted:#6b7280;--border:#e4e7ec;--accent:#1f5fbf;--accent-hover:#174a96;--soft:#eef2f8;--err-bg:#fef2f2;--err-border:#f3c2c2;--err-text:#a11a1a}
 *{box-sizing:border-box}
-body{margin:0;background:#f4f4f2;color:#111;
- font-family:"Comic Sans MS","Segoe Print","KaiTi","STKaiti",cursive,sans-serif;
- background-image:repeating-linear-gradient(45deg,transparent 0 14px,rgba(0,0,0,.035) 14px 15px)}
-.wrap{max-width:1180px;margin:18px auto;padding:0 14px 28px}
-.panel{position:relative;background:#fff;border:3px solid #111;
- border-radius:255px 15px 225px 15px/15px 225px 15px 255px;
- padding:22px 26px;margin:14px 0;box-shadow:5px 6px 0 #111}
-.rivet{position:absolute;width:13px;height:13px;border:3px solid #111;border-radius:50%;background:#fff}
-.r1{top:10px;left:12px}.r2{top:10px;right:12px}.r3{bottom:10px;left:12px}.r4{bottom:10px;right:12px}
-.grid{display:grid;grid-template-columns:340px 1fr;gap:18px;align-items:start}
-@media(max-width:820px){.grid{grid-template-columns:1fr}}
-h1{font-size:64px;margin:2px 0 0;letter-spacing:6px;transform:rotate(-1.2deg)}
-.sub{font-size:17px;margin:4px 0 10px;transform:rotate(-.5deg)}
-.stamp{position:absolute;top:18px;right:34px;width:52px;height:52px;border:3px solid #c0271b;
- border-radius:50%;color:#c0271b;font-size:26px;display:flex;align-items:center;justify-content:center;
- transform:rotate(9deg);background:#fff}
-.hatch{height:14px;border:3px solid #111;border-radius:12px 3px 12px 3px;
- background:repeating-linear-gradient(-45deg,#111 0 2px,#fff 2px 8px)}
-.tag{display:inline-block;border:2.5px solid #111;background:#fff;padding:2px 12px;margin:3px 4px 3px 0;
- border-radius:125px 8px 115px 8px/8px 115px 8px 125px;font-size:15px;transform:rotate(-.6deg)}
-button.tag{cursor:pointer;font-family:inherit}
-button.tag:hover{background:#111;color:#fff}
-textarea{width:100%;min-height:104px;border:3px solid #111;background:#fff;color:#111;
- border-radius:18px 4px 20px 4px/4px 20px 4px 18px;padding:12px;font-size:18px;font-family:inherit;resize:vertical}
-.send{margin-top:12px;background:#111;color:#fff;border:3px solid #111;font-family:inherit;
- font-size:21px;padding:9px 34px;cursor:pointer;letter-spacing:4px;
- border-radius:225px 14px 255px 14px/14px 255px 14px 225px;box-shadow:4px 4px 0 #888}
-.send:active{transform:translate(3px,3px);box-shadow:1px 1px 0 #888}
-.send:disabled{opacity:.45}
-.label{font-size:20px;margin:0 0 10px;transform:rotate(-.7deg)}
-.label b{border-bottom:4px solid #111;padding-bottom:1px}
-#answer{white-space:pre-wrap;font-size:18px;line-height:1.85;min-height:180px}
-.hit{border:2.5px solid #111;border-radius:16px 4px 18px 4px/4px 18px 4px 16px;
- padding:12px 14px 12px 52px;margin:12px 0;position:relative;background:#fff}
-.num{position:absolute;left:12px;top:12px;width:28px;height:28px;border:3px solid #111;border-radius:50%;
- display:flex;align-items:center;justify-content:center;font-size:15px;background:#fff}
-.hit .src{font-size:14px;border-bottom:2px dashed #111;padding-bottom:5px;margin-bottom:7px}
-.hit .txt{white-space:pre-wrap;font-size:15px;line-height:1.7;color:#222}
-.err{border:3px dashed #111;padding:14px;font-size:16px;background:repeating-linear-gradient(-45deg,#fff 0 10px,#eee 10px 20px)}
-.loading{font-size:26px;letter-spacing:3px;transform:rotate(-1deg)}
-.small{font-size:14px;color:#333}
-.slash{font-weight:bold;letter-spacing:2px}
-</style></head><body><div class="wrap">
-
-<div class="panel"><span class="rivet r1"></span><span class="rivet r2"></span><span class="rivet r3"></span><span class="rivet r4"></span>
-<div class="stamp">问</div>
-<h1>问渠</h1>
-<p class="sub">先翻资料，再作答 —— 全本地，笔记不出本机。</p>
-<div class="hatch"></div>
-<p id="status" class="small">正在翻库…</p>
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;font-size:15px;line-height:1.6}
+.wrap{max-width:1060px;margin:0 auto;padding:28px 20px 48px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+h1{font-size:24px;font-weight:600;margin:0;letter-spacing:.5px}
+#status{font-size:13px;color:var(--muted)}
+#status.err{color:var(--err-text)}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:18px 20px;margin-bottom:16px}
+textarea{width:100%;min-height:104px;border:1px solid var(--border);border-radius:8px;padding:12px 14px;font:inherit;font-size:16px;color:var(--text);background:#fff;resize:vertical;outline:none}
+textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(31,95,191,.12)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;flex-wrap:wrap}
+.hint{font-size:13px;color:var(--muted)}
+button{font:inherit;cursor:pointer}
+.primary{background:var(--accent);color:#fff;border:none;border-radius:8px;padding:9px 22px;font-size:15px;font-weight:500}
+.primary:hover{background:var(--accent-hover)}
+.primary:disabled{opacity:.55;cursor:default}
+.examples{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
+.ex{background:var(--soft);border:1px solid transparent;border-radius:16px;padding:5px 12px;font-size:13px;color:#374151}
+.ex:hover{border-color:var(--accent);color:var(--accent)}
+.grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:16px;align-items:start}
+@media(max-width:860px){.grid{grid-template-columns:1fr}}
+.cap{font-size:12px;color:var(--muted);letter-spacing:.08em;margin-bottom:10px}
+#answer{white-space:pre-wrap;font-size:15px;line-height:1.8;min-height:220px}
+.muted{color:var(--muted);font-size:14px}
+.hit{border:1px solid var(--border);border-radius:8px;padding:12px 14px 12px 46px;margin:10px 0;position:relative;background:#fff}
+.num{position:absolute;left:12px;top:12px;width:24px;height:24px;border-radius:50%;background:var(--soft);color:var(--accent);font-size:12px;font-weight:600;display:flex;align-items:center;justify-content:center}
+.src{font-size:13px;color:var(--muted);margin-bottom:6px;word-break:break-word}
+.txt{white-space:pre-wrap;font-size:14px;line-height:1.7;color:#374151}
+.errbox{background:var(--err-bg);border:1px solid var(--err-border);color:var(--err-text);border-radius:8px;padding:12px 14px;font-size:14px}
+footer{text-align:center;color:var(--muted);font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><h1>问渠</h1><div id="status">正在连接…</div></header>
+<div class="card">
+<textarea id="q" placeholder="输入你的问题，例如：那个 bug 的根因是什么？"></textarea>
+<div class="row">
+<span class="hint">Ctrl + Enter 发送</span>
+<button class="primary" id="go">提问</button>
 </div>
-
+<div class="examples">
+<button class="ex">这些示例讲了什么？</button>
+<button class="ex">为什么不能事后补偿？</button>
+<button class="ex">材料里写了哪些模型选型？</button>
+</div>
+</div>
 <div class="grid">
-<div>
-<div class="panel"><span class="rivet r1"></span><span class="rivet r2"></span><span class="rivet r3"></span><span class="rivet r4"></span>
-<p class="label"><b>提问格</b> <span class="slash">///</span></p>
-<textarea id="q" placeholder="问自己的笔记，比如：那个 bug 的根因是什么？"></textarea>
-<button class="send" id="go">翻 一 翻</button>
-<p class="small">示例小纸条：</p>
-<button class="tag ex">这些示例讲了什么？</button>
-<button class="tag ex">为什么不能事后补偿？</button>
-<button class="tag ex">材料里写了哪些模型选型？</button>
+<section class="card">
+<div class="cap">回答</div>
+<div id="answer" class="muted">输入问题后，这里会显示带编号引用的回答。</div>
+</section>
+<section class="card">
+<div class="cap">引用材料</div>
+<div id="hits"><div class="muted">检索到的原文材料会显示在这里。</div></div>
+</section>
 </div>
-<div class="panel"><span class="rivet r1"></span><span class="rivet r4"></span>
-<p class="label"><b>小抄</b></p>
-<p class="small">答案每个结论带 [n]，编号对右下格材料。<br>材料里没有，它会明说没有，不糊弄。</p>
-</div>
-</div>
-
-<div>
-<div class="panel"><span class="rivet r1"></span><span class="rivet r2"></span><span class="rivet r3"></span><span class="rivet r4"></span>
-<p class="label"><b>回答格</b> <span class="slash">///</span></p>
-<div id="answer">（还没问。左边写一句，点「翻一翻」。）</div>
-</div>
-<div class="panel"><span class="rivet r1"></span><span class="rivet r2"></span><span class="rivet r3"></span><span class="rivet r4"></span>
-<p class="label"><b>材料出处格</b> <span class="slash">///</span></p>
-<div id="hits"><p class="small">检索到的原文块会出现在这里，先看它凭什么答。</p></div>
-</div>
-</div>
-</div>
-<p class="small" style="text-align:center">问渠 · rag-notes —— 黑白线稿，粗描边，无渐变。</p>
+<footer>问渠 · 本地运行 · 数据不出本机</footer>
 </div>
 <script>
-const $=id=>document.getElementById(id);
-fetch('/api/status').then(r=>r.json()).then(s=>{
-  $('status').textContent=s.ready?`原文层 ${s.total} 块 · 知识层 ${s.kb_total} 条 · 模型 ${s.model}`:'⚠ '+s.error;
-}).catch(e=>{$('status').textContent='⚠ 状态读取失败：'+e});
-document.querySelectorAll('.ex').forEach(b=>b.onclick=()=>{$('q').value=b.textContent;ask()});
-$('go').onclick=ask;
-$('q').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))ask()});
-async function ask(){
-  const q=$('q').value.trim(); if(!q)return;
-  $('go').disabled=true;
-  $('answer').innerHTML='<span class="loading">翻翻翻… 沙沙沙…</span>';
-  $('hits').innerHTML='<p class="small">正在检索材料…</p>';
-  try{
-    const r=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({question:q,k:5})});
-    const d=await r.json();
-    if(d.error){$('answer').innerHTML='<div class="err">⚠ '+esc(d.error)+'</div>';$('hits').innerHTML='';return}
-    $('answer').textContent=d.answer||'（空回答）';
-    $('hits').innerHTML=d.hits.length?d.hits.map((h,i)=>
-      `<div class="hit"><span class="num">${i+1}</span><div class="src">${esc(h.label)}${h.is_kb?' · 知识层':''}</div><div class="txt">${esc(h.text)}</div></div>`).join('')
-      :'<p class="small">没检索到材料。</p>';
-  }catch(e){$('answer').innerHTML='<div class="err">⚠ 请求失败：'+esc(String(e))+'</div>'}
-  finally{$('go').disabled=false}
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+fetch('/api/status').then(r => r.json()).then(s => {
+  const el = $('status');
+  if (s.ready) { el.textContent = `原文层 ${s.total} 块 · 知识层 ${s.kb_total} 条 · 模型 ${s.model}`; }
+  else { el.textContent = s.error || '后端未就绪'; el.classList.add('err'); }
+}).catch(e => { const el = $('status'); el.textContent = '状态读取失败：' + e; el.classList.add('err'); });
+document.querySelectorAll('.ex').forEach(b => b.onclick = () => { $('q').value = b.textContent; ask(); });
+$('go').onclick = ask;
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ask(); });
+async function ask() {
+  const q = $('q').value.trim();
+  if (!q) return;
+  $('go').disabled = true;
+  $('go').textContent = '查询中…';
+  $('answer').className = 'muted';
+  $('answer').textContent = '正在检索并生成回答…';
+  $('hits').innerHTML = '<div class="muted">正在检索…</div>';
+  try {
+    const r = await fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({question:q, k:5})});
+    const d = await r.json();
+    if (d.error) {
+      $('answer').className = '';
+      $('answer').innerHTML = '<div class="errbox">' + esc(d.error) + '</div>';
+      $('hits').innerHTML = '';
+      return;
+    }
+    $('answer').className = '';
+    $('answer').textContent = d.answer || '（无回答）';
+    $('hits').innerHTML = d.hits.length
+      ? d.hits.map((h, i) => `<div class="hit"><span class="num">${i+1}</span><div class="src">${esc(h.label)}${h.is_kb ? ' · 知识层' : ''}</div><div class="txt">${esc(h.text)}</div></div>`).join('')
+      : '<div class="muted">未检索到相关材料。</div>';
+  } catch (e) {
+    $('answer').className = '';
+    $('answer').innerHTML = '<div class="errbox">请求失败：' + esc(String(e)) + '</div>';
+  } finally {
+    $('go').disabled = false;
+    $('go').textContent = '提问';
+  }
 }
-function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-</script></body></html>"""
+</script>
+</body>
+</html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *a):  # 安静点
+    def log_message(self, *a):
         pass
 
     def _send(self, code: int, body: bytes, ctype: str) -> None:
