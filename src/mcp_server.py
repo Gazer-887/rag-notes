@@ -63,9 +63,13 @@ class NoteBase:
     （工具级错误：客户端看到友好文案，而不是协议崩溃）。
     """
 
-    def __init__(self, persist: Path, model: str | None = None):
+    def __init__(self, persist: Path, model: str | None = None,
+                 embed_model: str | None = None,
+                 base_url: str = "http://127.0.0.1:11434"):
         self.persist = persist
         self.model = model
+        self.embed_model = embed_model or "qwen3-embedding:0.6b"
+        self.base_url = base_url
         self._client = None
         self._embedder = None
         self._retriever = None
@@ -105,11 +109,12 @@ class NoteBase:
         from retrieve import HybridRetriever
 
         try:
-            ensure_service()
+            ensure_service(self.base_url)
         except SystemExit:
             raise ToolError("Ollama 服务未启动。请先运行：ollama serve") from None
 
-        self._embedder = OllamaEmbedder()
+        self._embedder = OllamaEmbedder(model=self.embed_model,
+                                       base_url=self.base_url.rstrip("/") + "/v1")
         # 与 cli 一致：邻块扩展默认开（2026-10-13 归因 A/B 正向，learnings/005）
         self._retriever = HybridRetriever(self._client, self._embedder, expand_neighbors=True)
 
@@ -136,7 +141,7 @@ class NoteBase:
         from llm import DEFAULT_MODEL, OllamaChat
         from qa import ask, format_answer
         if self._chat is None:
-            self._chat = OllamaChat(model=self.model or DEFAULT_MODEL)
+            self._chat = OllamaChat(model=self.model or DEFAULT_MODEL, base_url=self.base_url)
         hits = self._search_hits(query, k, project)
         return format_answer(ask(query, hits, self._chat, pinned=self._pinned))
 
@@ -185,14 +190,18 @@ def build_server(nb: NoteBase) -> MCPServer:
 
 
 def main() -> int:
+    from config import load_config
+    cfg = load_config()
     ap = argparse.ArgumentParser(description="rag-notes MCP 服务器（stdio）")
-    ap.add_argument("--persist", default=str(ROOT / "data" / "chroma"),
-                    help="Chroma 目录（默认 <仓库>/data/chroma）")
-    ap.add_argument("--model", default=None,
-                    help="ask_notes 的生成模型（默认 llm.DEFAULT_MODEL）")
+    ap.add_argument("--persist", default=str(ROOT / cfg["persist_dir"]),
+                    help="Chroma 目录（默认取 wenqu.config.json）")
+    ap.add_argument("--model", default=cfg["model"],
+                    help="ask_notes 的生成模型（默认取配置/llm.DEFAULT_MODEL）")
+    ap.add_argument("--base-url", default=cfg["base_url"])
     args = ap.parse_args()
 
-    nb = NoteBase(Path(args.persist), model=args.model)
+    nb = NoteBase(Path(args.persist).expanduser(), model=args.model,
+                  embed_model=cfg["embed_model"], base_url=args.base_url)
     build_server(nb).run(transport="stdio")
     return 0
 

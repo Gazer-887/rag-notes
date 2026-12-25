@@ -45,10 +45,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="私人笔记问答（双层 RAG）")
     ap.add_argument("question", nargs="?", help="要问的问题")
     ap.add_argument("-i", "--interactive", action="store_true", help="交互模式（Ctrl-C 退出）")
-    ap.add_argument("--persist", default=DEFAULT_PERSIST, help=f"Chroma 目录（默认 {DEFAULT_PERSIST}）")
+    from config import load_config
+    cfg = load_config()
+    ap.add_argument("--persist", default=cfg["persist_dir"], help="Chroma 目录（默认取 wenqu.config.json）")
     ap.add_argument("--k", type=int, default=DEFAULT_K, help=f"原文层 top-k（默认 {DEFAULT_K}）")
-    ap.add_argument("--model", default=None, help="生成模型（默认取 llm.DEFAULT_MODEL）")
-    ap.add_argument("--base-url", default="http://127.0.0.1:11434")
+    ap.add_argument("--model", default=cfg["model"], help="生成模型（默认取配置/llm.DEFAULT_MODEL）")
+    ap.add_argument("--base-url", default=cfg["base_url"])
     ap.add_argument("--show-hits", action="store_true", help="打印检索到的原文块")
     ap.add_argument("--no-bm25", action="store_true",
                     help="关掉 BM25 混合检索，只走向量检索（A/B 对比用；默认开 BM25）")
@@ -72,7 +74,9 @@ def main() -> int:
 
     _ensure_service(args.base_url)
 
-    persist = ROOT / args.persist
+    persist = Path(args.persist).expanduser()
+    if not persist.is_absolute():
+        persist = ROOT / persist
     if not persist.exists():
         print(f"⚠️ 找不到向量库 {persist}", file=sys.stderr)
         print(f"   先入库： python src/index.py <语料目录> {args.persist} --project <项目名>",
@@ -87,7 +91,8 @@ def main() -> int:
     print(f"原文层 {total} 块 · 知识层 {kb_total if kb_ready else 0} 条"
           f"{'' if kb_ready else '（未建，只走原文层）'} · 模型 {args.model or DEFAULT_MODEL}\n")
 
-    embedder = OllamaEmbedder()
+    embedder = OllamaEmbedder(model=cfg["embed_model"],
+                             base_url=args.base_url.rstrip("/") + "/v1")
     chat = OllamaChat(model=args.model or DEFAULT_MODEL, base_url=args.base_url)
     where = {"source_project": args.project} if args.project else None
 
@@ -100,7 +105,7 @@ def main() -> int:
 
     # 常驻材料：术语词典里的「已被修订的内容」——实测放进文件里召不回来，
     # 必须无条件排在材料最前，否则答案会引用已作废的选型（见 retrieve.find_pinned）
-    pinned = find_pinned(col, "已被修订", where={"source_project": "terms"})
+    pinned = find_pinned(col, "已被修订")
     if pinned:
         print(f"⚠️ 常驻修订提示 {len(pinned)} 块已置顶（术语词典里有选型已被 decisions/002 修订）\n")
 

@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # 入库文件范围（AGENTS.md「入库边界」节）
 SCAN_GLOBS = [
     "src/*.py", "scripts/*.py", "tests/*.py", "docs/**/*.md",
+    "resources/**/*.md", "wenqu.config.example.json",
     "README.md", "AGENTS.md", "requirements.txt", ".gitignore", "LICENSE",
 ]
 

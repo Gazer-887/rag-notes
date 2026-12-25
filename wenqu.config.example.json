@@ -1,0 +1,9 @@
+{
+  "corpus_dir": "resources/synth_corpus",
+  "persist_dir": "data/chroma-example",
+  "project": "example",
+  "model": "qwen3.5:4b",
+  "embed_model": "qwen3-embedding:0.6b",
+  "base_url": "http://127.0.0.1:11434",
+  "port": 8765
+}

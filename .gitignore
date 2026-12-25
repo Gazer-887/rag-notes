@@ -9,6 +9,9 @@ venv/
 .env
 .env*
 !.env.example
+
+# 本地配置(个人语料路径/模型/端口;不入库;模板见 wenqu.config.example.json)
+wenqu.config.json
 *.key
 *.pem
 

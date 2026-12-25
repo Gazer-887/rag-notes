@@ -33,6 +33,7 @@ from chromadb.config import Settings
 from embed import Embedder
 
 DEFAULT_COLLECTION = "source_chunks"
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def open_collection(persist_dir: str | Path, name: str = DEFAULT_COLLECTION):
@@ -155,11 +156,13 @@ if __name__ == "__main__":  # 手工冒烟 / 入库
     from embed import OllamaEmbedder
     from ingest import load_corpus
 
+    from config import load_config
+    cfg = load_config()
     ap = argparse.ArgumentParser(description="原文层入库（Chunk → embedding → Chroma）")
-    ap.add_argument("corpus", nargs="?", default="resources/synth_corpus",
-                    help="语料目录 **或单个 .md 文件**（默认指向示例语料，绝不指向真笔记）")
-    ap.add_argument("persist", nargs="?", default="data/chroma", help="Chroma 持久化目录")
-    ap.add_argument("--project", default="example", help="source_project 取值")
+    ap.add_argument("corpus", nargs="?", default=cfg["corpus_dir"],
+                    help="语料目录 **或单个 .md 文件**（默认取 wenqu.config.json，复现包指向示例语料）")
+    ap.add_argument("persist", nargs="?", default=cfg["persist_dir"], help="Chroma 持久化目录")
+    ap.add_argument("--project", default=cfg["project"], help="source_project 取值")
     ap.add_argument("--doc-type", default="diary", help="doc_type 取值（diary/notebook/plan/doc）")
     ap.add_argument("--collection", default=DEFAULT_COLLECTION)
     ap.add_argument("--incremental", action="store_true",
@@ -169,7 +172,12 @@ if __name__ == "__main__":  # 手工冒烟 / 入库
                          "否则会把没传的其它篇全当孤儿删掉")
     args = ap.parse_args()
 
-    corpus = Path(args.corpus)
+    corpus = Path(args.corpus).expanduser()
+    if not corpus.is_absolute() and not corpus.exists():
+        corpus = ROOT / corpus
+    persist_dir = Path(args.persist).expanduser()
+    if not persist_dir.is_absolute():
+        persist_dir = ROOT / persist_dir
     chunks = load_corpus(corpus, source_project=args.project, doc_type=args.doc_type)
     # ⚠️ **空文件不能让整批失败**（实测：`load_corpus` 对空文件返回 0 块，
     # 而笔记目录里混进一个空文件是常事 —— 空的编辑器草稿 / 误建的占位）。
@@ -183,8 +191,9 @@ if __name__ == "__main__":  # 手工冒烟 / 入库
         raise SystemExit(f"⚠️ 没找到 .md 文件：{corpus}")
     if n_empty > 0:
         print(f"ℹ️ 跳过 {n_empty} 个空/无内容文件（不影响其余入库）")
-    emb = OllamaEmbedder()
-    col = open_collection(args.persist, name=args.collection)
+    emb = OllamaEmbedder(model=cfg["embed_model"],
+                         base_url=cfg["base_url"].rstrip("/") + "/v1")
+    col = open_collection(persist_dir, name=args.collection)
     before = col.count()
 
     if args.incremental:

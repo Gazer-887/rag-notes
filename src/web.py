@@ -26,7 +26,8 @@ sys.path.insert(0, str(ROOT / "src"))
 STATE: dict = {"ready": False, "error": "尚未初始化"}
 
 
-def init_backend(persist: str, model: str | None, base_url: str) -> None:
+def init_backend(persist: str, model: str | None, base_url: str,
+                 embed_model: str | None = None) -> None:
     try:
         import chromadb
         from chromadb.config import Settings
@@ -35,14 +36,17 @@ def init_backend(persist: str, model: str | None, base_url: str) -> None:
         from retrieve import HybridRetriever, find_pinned, has_collection
 
         ensure_service(base_url)
-        path = ROOT / persist
+        path = Path(persist).expanduser()
+        if not path.is_absolute():
+            path = ROOT / path
         if not path.exists():
             STATE.update(ready=False, error=f"找不到向量库 {path}，先入库：python src/index.py <语料目录> {persist} --project <项目名>")
             return
         client = chromadb.PersistentClient(path=str(path), settings=Settings(anonymized_telemetry=False))
         kb_ready = has_collection(client, "kb_entries")
         col = client.get_collection("source_chunks")
-        embedder = OllamaEmbedder()
+        embedder = OllamaEmbedder(model=embed_model or "qwen3-embedding:0.6b",
+                                 base_url=base_url.rstrip("/") + "/v1")
         STATE.update(
             ready=True, error="", client=client, col=col, kb_ready=kb_ready,
             total=col.count(),
@@ -50,7 +54,7 @@ def init_backend(persist: str, model: str | None, base_url: str) -> None:
             model=model or DEFAULT_MODEL, embedder=embedder,
             chat=OllamaChat(model=model or DEFAULT_MODEL, base_url=base_url),
             retriever=HybridRetriever(client, embedder, expand_neighbors=True),
-            pinned=find_pinned(col, "已被修订", where={"source_project": "terms"}),
+            pinned=find_pinned(col, "已被修订"),
         )
     except BaseException as e:  # ensure_service 会 SystemExit；页面要能打开并说明原因
         if isinstance(e, KeyboardInterrupt):
@@ -227,13 +231,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    from config import load_config
+    cfg = load_config()
     ap = argparse.ArgumentParser(description="问渠图形前台")
-    ap.add_argument("--persist", default="data/chroma")
-    ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--model", default=None)
-    ap.add_argument("--base-url", default="http://127.0.0.1:11434")
+    ap.add_argument("--persist", default=cfg["persist_dir"])
+    ap.add_argument("--port", type=int, default=cfg["port"])
+    ap.add_argument("--model", default=cfg["model"])
+    ap.add_argument("--base-url", default=cfg["base_url"])
     args = ap.parse_args()
-    init_backend(args.persist, args.model, args.base_url)
+    init_backend(args.persist, args.model, args.base_url, cfg["embed_model"])
     print(f"问渠前台：http://127.0.0.1:{args.port}  （Ctrl-C 退出）")
     if not STATE.get("ready"):
         print("⚠ 后端未就绪，页面会显示原因：", STATE.get("error"))

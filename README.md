@@ -12,7 +12,7 @@
 - **可成长**：新增笔记只索引新增的块（实测 1000+ 块时，新增一篇约 2 秒 vs 全量 1 分钟）
 - **双层知识库**：知识层（一问即知）+ 原文层（切块溯源），两套数据都在本地
 
-实测（20 篇日记 + 术语词典 / 1070 块 / 25 题人工标注集）：**检索命中率 top-3 96%**（BM25 + 向量混合检索），MRR 0.847。
+实测（作者个人测试语料：20 篇日记 + 术语词典 / 1070 块 / 25 题人工标注集，测试语料不随仓库分发）：**检索命中率 top-3 96%**（BM25 + 向量混合检索），MRR 0.847。仓库自带的 `resources/synth_corpus/` 是脱敏合成示例语料，只用于验证全链路。
 
 ## 架构
 
@@ -28,25 +28,56 @@
 > 两层**在同一个排序空间里竞争**（融合重排）。分层拼接实测会把 top-3 命中率从 96% 打到 64% ——
 > 详见 `NOTEBOOK/decisions/006`（该项目开发笔记，不在仓库内）。
 
-## 快速开始
+## 快速开始（示例语料 · 最短路径）
+
+依赖：Python 3.10+（实测 3.12）、本地 [Ollama](https://ollama.com)。首次需联网拉模型（约 3.3 GB）：
 
 ```bash
 pip install -r requirements.txt
 ollama pull qwen3-embedding:0.6b   # 检索端（约 0.6 GB）
 ollama pull qwen3.5:4b             # 生成端（约 2.7 GB）
 
-# 先用示例语料验证一遍（独立库路径，不会混进你自己的笔记）
-python src/index.py resources/synth_corpus data/chroma-example --project example
-python src/cli.py "这些示例讲了什么？" --persist data/chroma-example
-
-# 换成你自己的笔记
-python src/index.py ~/my-notes data/chroma --project 我的项目
-python src/cli.py "那个 bug 的根因是什么？"
-python src/cli.py -i                                    # 交互模式
+python src/index.py                # 按默认配置用示例语料建库（→ data/chroma-example）
+python src/cli.py "这些示例讲了什么？"   # 命令行问答，带原文出处
+python src/web.py                  # 图形前台：浏览器打开 http://127.0.0.1:8765
 ```
 
-**详细说明见 [`docs/使用文档.md`](docs/使用文档.md)** —— 装环境、指向自己的笔记、
-怎么提问、常见问题。
+默认配置指向 `resources/synth_corpus/` 的 3 篇脱敏合成通信语料（MIMO / 5G NR 帧结构 / OFDM），
+只用于验证「建库 → 检索 → 带出处作答」全链路，不是作者的个人笔记。
+报告里的量化实验数字来自作者自备的个人测试语料，不在本仓库内。
+
+**详细说明见 [`docs/使用文档.md`](docs/使用文档.md)** —— 装环境、指向自己的笔记、怎么提问、常见问题。
+
+## 配置：工具与语料解耦
+
+语料目录、向量库、项目名、模型、服务地址与端口都在 `wenqu.config.json` 里；
+不存在时用内置默认值，模板见 [`wenqu.config.example.json`](wenqu.config.example.json)；
+命令行参数优先级高于配置文件（也可用环境变量 `WENQU_CONFIG` 指定另一份配置文件）。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `corpus_dir` | `resources/synth_corpus` | 你的 Markdown 语料目录（或单个 `.md`） |
+| `persist_dir` | `data/chroma-example` | 本地 Chroma 向量库目录 |
+| `project` | `example` | `source_project` 项目代号（用于按项目过滤） |
+| `model` | `qwen3.5:4b` | 生成模型（任意 Ollama 模型名） |
+| `embed_model` | `qwen3-embedding:0.6b` | 嵌入模型（任意 Ollama 模型名） |
+| `base_url` | `http://127.0.0.1:11434` | Ollama 服务地址 |
+| `port` | `8765` | 图形前台端口 |
+
+### 换成自己的笔记
+
+```bash
+cp wenqu.config.example.json wenqu.config.json
+# 编辑 wenqu.config.json：
+#   corpus_dir → 你的 Markdown 笔记目录
+#   persist_dir → data/chroma
+#   project → 你的项目名
+python src/index.py                # 建库（加 --incremental 只索引新增/变更的块）
+python src/cli.py "那个 bug 的根因是什么？"
+python src/web.py
+```
+
+不改代码。换笔记只改配置，代码不绑定具体语料或模型。
 
 ## 模型选型
 
@@ -66,10 +97,10 @@ python src/cli.py -i                                    # 交互模式
 ## 仓库结构
 
 ```
-src/        切块 / 嵌入 / 索引 / 检索 / 问答编排 / CLI
+src/        配置 / 切块 / 嵌入 / 索引 / 检索 / 问答编排 / CLI / 图形前台 / MCP
 scripts/    入库冒烟、评测、私人痕迹检查、批量工具
 tests/      125 项单元测试（离线可跑，不占显存）
-resources/  合成示例语料（含通信领域三篇，不含任何私人内容）
+resources/  脱敏合成示例语料（通信领域三篇，见 `resources/示例语料说明.md`）
 docs/       使用文档 / 课程报告 / 项目设计文件
 ```
 
