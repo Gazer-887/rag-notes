@@ -79,6 +79,14 @@ python src/web.py
 
 不改代码。换笔记只改配置，代码不绑定具体语料或模型。
 
+### 换成自己的模型
+
+模型名同样在 `wenqu.config.json` 里，先 `ollama pull <模型名>`，再改配置：
+
+- 只换生成模型：改 `model`（任意 Ollama 模型名，如 `qwen3.5:2b`），不用重建向量库，重启 CLI 或前台即可；也可临时用 `python src/cli.py "问题" --model qwen3.5:2b`。
+- 换嵌入模型：改 `embed_model`，并把 `persist_dir` 换成一个新目录后重新 `python src/index.py`。不同嵌入模型的向量空间不同，旧库不能直接混用。
+- Ollama 不在本机默认端口：改 `base_url`（默认 `http://127.0.0.1:11434`）。
+
 ## 模型选型
 
 | 位置 | 模型 | 体积 | 说明 |
