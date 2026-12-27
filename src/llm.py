@@ -54,7 +54,7 @@ def ensure_service(base_url: str = DEFAULT_BASE_URL, timeout: float = 3.0) -> No
         print(f"⚠️ 连不上 Ollama（{base_url}）：{type(exc).__name__}", file=sys.stderr)
         print("   服务不常驻，先起它： ollama serve", file=sys.stderr)
         print("   若提示代理问题，加前缀清掉代理变量："
-              " HTTP_PROXY= HTTP_PROXY= NO_PROXY='*' ollama serve", file=sys.stderr)
+              " HTTP_PROXY= HTTPS_PROXY= NO_PROXY='*' ollama serve", file=sys.stderr)
         raise SystemExit(2)
 
 
