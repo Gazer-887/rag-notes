@@ -34,7 +34,7 @@
 
 - **真笔记不上云**:`notes/` 纯本地,不接云端 API、不进 git
   - ⚠️ 2026-10-01 改定:**演示直接用真笔记**(原「一律用合成语料」作废);合成语料退回开发期测试与对外示例角色
-- git 无远端;`NOTEBOOK/`、`PLAN/`、`DIARY/`、`notes/`、`Oh_My_RAG/`、`.workbuddy/`、`.workbuddy-ai/`、`*.docx` 均不入库(.gitignore 已配)
+- 代码仓库托管在 GitHub 公开仓库 `Gazer-887/rag-notes`(`origin`,`master`,2026-12-25 起);`NOTEBOOK/`、`PLAN/`、`DIARY/`、`notes/`、`Oh_My_RAG/`、`.workbuddy/`、`.workbuddy-ai/`、`*.docx` 均不入库、不推送(.gitignore 已配)
 - **数据永远不出仓库**:真笔记、快照、向量库一律本地;公开仓库只含代码与示例语料
 - 凭证只记位置不记值;本项目零花费,引入按量计费调用须先查价报批
 - Ollama `num_ctx` 默认 4096 是暗坑,代码必须显式配置
